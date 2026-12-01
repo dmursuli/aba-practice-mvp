@@ -84,16 +84,16 @@ test('bootstrap carries session summaries but not eager historical import batche
   assert.match(block, /historicalImportBatches: \[\]/);
 });
 
-test('graphs load sessions by selected date range and include range-loaded sessions in current client data', () => {
+test('graphs load full history and apply date range changes without refetching', () => {
   const ensureBlock = asyncSourceBlock('ensureSessionDataForView');
   const currentSessionsBlock = sourceBlock('currentSessions');
-  const controlsBlock = sourceBlock('renderBehaviorGraphControls');
+  const controlsBlock = sourceBlock('renderGraphRangeControls');
 
   assert.match(appSource, /async function ensureGraphSessionsLoaded/);
   assert.match(ensureBlock, /if \(view === "graphs"\) \{\s*await ensureGraphSessionsLoaded\(clientId, \{ force \}\);/s);
   assert.match(currentSessionsBlock, /state\.sessionsLoadedScope === "clientRange"/);
-  assert.match(controlsBlock, /reloadGraphSessionsForCurrentRange\(\);/);
-  assert.doesNotMatch(controlsBlock, /state\.behaviorGraphRangePreset = event\.target\.value;\s*renderCharts\(\);/);
+  assert.doesNotMatch(controlsBlock, /ensureSessionDataForView|loadSessionScope/);
+  assert.match(controlsBlock, /state\[fields\[field\]\] = value;\s*renderCharts\(\);/);
 });
 
 test('session and report views hydrate scoped session windows instead of full client history by default', () => {

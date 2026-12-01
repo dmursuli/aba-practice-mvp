@@ -105,6 +105,12 @@ function selectLatestTreatmentLine(lines = []) {
   })[0] || null;
 }
 
+// Profile phases supersede the entire legacy store. Return source records intact for writes.
+export function graphPhaseStoreSource(profile, legacy = profile?.funderReport?.customPhaseLines) {
+  const lines = profile?.graphPhaseLines;
+  return Object.keys(sanitizeCustomPhaseLines(lines)).length ? lines : legacy || {};
+}
+
 export function sanitizeCustomPhaseLines(source = {}) {
   if (!source || typeof source !== "object" || Array.isArray(source)) return {};
   const allowedPhaseTypes = new Set([

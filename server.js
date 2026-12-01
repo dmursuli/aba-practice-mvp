@@ -1,6 +1,6 @@
 import { applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
 import { sanitizeClinicalSnapshot } from "./public/report-snapshot.js";
-import { hasMeaningfulFunderReportDraft } from "./public/report-utils.js";
+import { graphPhaseStoreSource, hasMeaningfulFunderReportDraft } from "./public/report-utils.js";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -2949,36 +2949,48 @@ export function createAppServer() {
 
     const graphPhaseLineMatch = url.pathname.match(/^\/api\/clients\/([^/]+)\/graph-phase-lines$/);
     if (req.method === "PUT" && graphPhaseLineMatch) {
-      const db = await readDbWithUsers();
+      const db = await readDb();
       if (!requireRole(req, res, db, ["admin", "bcba"])) return;
       const payload = await readBody(req);
-      const actor = currentUser(req, db);
-      const client = db.clients.find((item) => item.id === graphPhaseLineMatch[1]);
-      if (!client) {
-        sendJson(res, 404, { errors: ["Client not found."] });
+      const key = payload.graphKey;
+      if (key !== undefined && (typeof key !== "string" || !/^(skill|behavior|parent):.+$/.test(key))) {
+        sendJson(res, 400, { errors: ["Invalid graph key."] });
         return;
       }
-      if (!canAccessClient(actor, client, db)) {
-        sendJson(res, 403, { errors: ["You cannot access this client."] });
-        return;
+      try {
+        const updated = await mutateSchedulingDb(current => {
+          const actor = currentUser(req, current);
+          const client = current.clients.find(item => item.id === graphPhaseLineMatch[1]);
+          if (!client) throw Object.assign(new Error("Client not found."), { status: 404 });
+          if (!["admin", "bcba"].includes(actor?.role) || !canAccessClient(actor, client, current)) {
+            throw Object.assign(new Error("You cannot access this client."), { status: 403 });
+          }
+          const incoming = sanitizeGraphPhaseLines(payload.graphPhaseLines);
+          let next = incoming;
+          if (key !== undefined) {
+            // Scoped editors may have opened on different revisions of the client.
+            // Retain the exact saved records outside the graph being edited.
+            next = { ...graphPhaseStoreSource(client.profile) };
+            if (incoming[key]) next[key] = incoming[key];
+            else delete next[key];
+          }
+          validateManagedPhaseEdit(client, next);
+          client.profile = { ...client.profile, graphPhaseLines: next };
+          client.updatedAt = new Date().toISOString();
+          logAudit(current, req, actor, "graph-phase-lines-updated", {
+            clientId: client.id,
+            details: {
+              graphCount: Object.keys(next).length,
+              phaseLineCount: Object.values(next).reduce((count, lines) => count + (Array.isArray(lines) ? lines.length : 0), 0)
+            }
+          });
+          return current;
+        });
+        sendJson(res, 200, updated.clients.find(item => item.id === graphPhaseLineMatch[1]));
+      } catch (error) {
+        if (!error.status) throw error;
+        sendJson(res, error.status, { errors: [error.message] });
       }
-      const nextGraphPhaseLines = sanitizeGraphPhaseLines(payload.graphPhaseLines || {});
-      try { validateManagedPhaseEdit(client, nextGraphPhaseLines); }
-      catch (error) { sendJson(res, error.status || 400, {errors:[error.message]}); return; }
-      client.profile = {
-        ...(client.profile || {}),
-        graphPhaseLines: nextGraphPhaseLines
-      };
-      client.updatedAt = new Date().toISOString();
-      logAudit(db, req, actor, "graph-phase-lines-updated", {
-        clientId: client.id,
-        details: {
-          graphCount: Object.keys(nextGraphPhaseLines).length,
-          phaseLineCount: Object.values(nextGraphPhaseLines).reduce((count, lines) => count + (Array.isArray(lines) ? lines.length : 0), 0)
-        }
-      });
-      await writeDb(db);
-      sendJson(res, 200, client);
       return;
     }
 
@@ -6450,7 +6462,7 @@ function sanitizeGraphPhaseLines(source) {
         return entries;
       }
       entries.push({
-        ...(line?.historicalDecision === true ? {historicalDecision:true,baselineBefore:line.baselineBefore === true,clinicalPhase:"intervention",decidedBy:text(line.decidedBy),decidedAt:text(line.decidedAt),sessionId:text(line.sessionId)} : {}),
+        ...(line?.historicalDecision === true ? {historicalDecision:true,baselineBefore:line.baselineBefore === true,clinicalPhase:line.clinicalPhase === "baseline" ? "baseline" : "intervention",...(line.initial === true ? {initial:true} : {}),...(line.position === "after-date" ? {position:"after-date"} : {}),decidedBy:text(line.decidedBy),decidedAt:text(line.decidedAt),sessionId:text(line.sessionId)} : {}),
         ...(line?.effectiveAt ? {effectiveAt:text(line.effectiveAt),clinicalPhase:text(line.clinicalPhase),sessionId:text(line.sessionId),initial:Boolean(line.initial)} : {}),
         id: text(line?.id) || (phaseType === "treatment" ? `${key}:treatment` : `${key}:${date}:${label.toLowerCase()}`),
         graphId: key,

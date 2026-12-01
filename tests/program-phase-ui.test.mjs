@@ -32,6 +32,7 @@ test('BCBA phase controls save a zero probe, confirm transition and keep the act
     const currentClient=()=>client, currentPlanChangeDate=()=>context.sessionDate;
     let editable=true;const canEditClinical=()=>editable;
     const escapeHtml=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;');
+    const storedPhaseLinesForGraph=key=>client.profile.graphPhaseLines?.[key] || [];
     const planMessage=document.querySelector('#message');
     const bcbaSessionForm={elements:{startTime:{value:'09:30'},endTime:{value:'11:30'},setting:{value:'clinic'}}};
     const persistCurrentPlanDraftBefore97155Generation=async()=>{};

@@ -100,7 +100,7 @@ test('historical phase controls belong to Treatment Planning program and are abs
  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const extract=name=>app.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\{[\\s\\S]*?^}`, 'm'))[0];
  const f=fixture();
- const sandbox={state:{historicalPhaseProgramId:'p'},currentClient:()=>f.client,currentSessions:()=>f.db.sessions,
+ const sandbox={storedPhaseLinesForGraph:key=>f.client.profile.graphPhaseLines?.[key] || [],state:{historicalPhaseProgramId:'p'},currentClient:()=>f.client,currentSessions:()=>f.db.sessions,
   currentPlanChangeDate:()=>context.sessionDate,canEditClinical:()=>true,escapeHtml:String,formatGraphDate:String,
   clinicalPhaseOf,programPhaseAt,historicalProgramDates,buildCompactGraphAnalysisSentence};
  vm.createContext(sandbox);

@@ -52,3 +52,43 @@ test('unauthorized callers cannot change phase or record 97155 probes; graph edi
  assert.deepEqual(after.sessions,JSON.parse(before).sessions);
  assert.deepEqual(after.clients[0].profile.graphPhaseLines,JSON.parse(before).clients[0].profile.graphPhaseLines);
 });
+
+test('overlapping edits from separate graph views retain both changes in storage', async () => {
+  const readStored = async () => JSON.parse(await readFile(process.env.DB_PATH, 'utf8'));
+  const before = await readStored();
+  const previous = before.clients[0].profile.graphPhaseLines;
+  const edits = ['skill:A','skill:B'].map(graphKey => ({
+    graphKey,
+    graphPhaseLines: { ...previous, [graphKey]: [{id:graphKey+'-phase',date:'2026-07-10',phaseType:'environmental',label:'Setting change'}] }
+  }));
+  const results = await Promise.all(edits.map(edit => request('/api/clients/c/graph-phase-lines','PUT',edit)));
+  assert.deepEqual(results.map(result => result.status),[200,200]);
+  const after = await readStored();
+  const lines = after.clients[0].profile.graphPhaseLines;
+  for (const {graphKey} of edits) assert.equal(lines[graphKey][0].id,graphKey+'-phase');
+  for (const [key,records] of Object.entries(previous)) assert.deepEqual(lines[key],records);
+  assert.deepEqual(after.sessions,before.sessions);
+  assert.deepEqual(after.clients[0].planChangeLog,before.clients[0].planChangeLog);
+});
+
+test('scoped writes retain the authoritative phase history for legacy and profile clients', async () => {
+  const original = JSON.parse(await readFile(process.env.DB_PATH,'utf8'));
+  const phase = id => ({id,date:'2026-05-10',phaseType:'treatment',label:'Treatment',source:'user'});
+  const legacy = {'skill:old':[phase('legacy')], 'skill:retired':[phase('legacy-only')]};
+  const profile = {'skill:old':[phase('profile')]};
+  for (const [saved,draft,expected] of [[{},legacy,legacy],[profile,{},profile],[profile,legacy,profile],[{},{},{}]]) {
+    const db = structuredClone(original);
+    db.clients[0].profile = {graphPhaseLines:saved,funderReport:{customPhaseLines:draft}};
+    await writeFile(process.env.DB_PATH,JSON.stringify(db));
+    const result = await request('/api/clients/c/graph-phase-lines','PUT',{
+      graphKey:'skill:new',graphPhaseLines:{'skill:new':[phase('new')]}
+    });
+    assert.equal(result.status,200);
+    const stored = JSON.parse(await readFile(process.env.DB_PATH,'utf8'));
+    const {['skill:new']:added,...retained} = stored.clients[0].profile.graphPhaseLines;
+    assert.equal(added[0].id,'new');
+    assert.deepEqual(retained,expected);
+    assert.deepEqual(stored.clients[0].profile.funderReport,db.clients[0].profile.funderReport);
+    assert.deepEqual(stored.sessions,db.sessions);
+  }
+});

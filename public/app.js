@@ -9,7 +9,7 @@ import { behaviorGraphMeasurement, behaviorMeasurementGate, behaviorMeasurementL
 import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
 import { adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, isLegacyGeneratedParentTrainingSummary, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
 import { calculateRbtFidelity, setRbtFidelityResponse } from "./rbt-fidelity.js";
-import { buildCompactGraphAnalysisSentence, buildEditableSkillAcquisitionSummary, buildFunderDraftRecord, estimateJsonBytes, hasMeaningfulFunderReportDraft, isLegacyGeneratedSkillAcquisitionSummary, parseNumberedObjectives, sanitizeAssessmentDocumentRefs, sanitizeCustomPhaseLines, sanitizeTrendVisibilityMap, summarizeSkillAcquisitionReport } from "./report-utils.js";
+import { buildCompactGraphAnalysisSentence, buildEditableSkillAcquisitionSummary, buildFunderDraftRecord, estimateJsonBytes, graphPhaseStoreSource, hasMeaningfulFunderReportDraft, isLegacyGeneratedSkillAcquisitionSummary, parseNumberedObjectives, sanitizeAssessmentDocumentRefs, sanitizeCustomPhaseLines, sanitizeTrendVisibilityMap, summarizeSkillAcquisitionReport } from "./report-utils.js";
 import { format97155TargetChangeSummary, generateSoapNote, planChangesFor97155Session, summarize97155TargetChanges } from "./soap.js";
 import { availableBehaviorsForSession, availableTargetsForSession, dedupeBehaviorEntries, dedupeTargetEntries, duplicateBehaviorIds, duplicateTargetIdsFromPrograms, normalizeSkillDataCollectionType } from "./session-utils.js";
 
@@ -169,6 +169,8 @@ const state = {
   soapHistoryVisibleLimit: 40,
   reportChartObserver: null,
   reportCustomPhaseLines: {},
+  graphPhaseCache: new WeakMap(),
+  graphPhaseSaves: new Map(),
   sessionsLoadedScope: "none",
   sessionsLoadedClientId: "",
   sessionsLoadedStartDate: "",
@@ -177,6 +179,7 @@ const state = {
   sessionsLoadedLimit: 0,
   sessionsLoadedTotal: 0,
   sessionsLoadedHasMore: false,
+  sessionRequest: null,
   sessionsLoading: false,
   sessionsLoadError: "",
   targetReviewCache: {},
@@ -308,6 +311,7 @@ const domainTabs = document.querySelector("#domain-tabs");
 const behaviorList = document.querySelector("#behavior-list");
 const skillCharts = document.querySelector("#skill-charts");
 const behaviorChartPanel = document.querySelector("#behavior-chart")?.closest(".chart-panel");
+const graphRangeControls = document.querySelector("#graph-range-controls");
 const behaviorGraphControls = document.querySelector("#behavior-graph-controls");
 const behaviorCharts = document.querySelector("#behavior-charts");
 const parentTrainingCharts = document.querySelector("#parent-training-charts");
@@ -771,6 +775,7 @@ async function refreshData() {
     sessionsLoadedLimit: 0,
     sessionsLoadedTotal: 0,
     sessionsLoadedHasMore: false,
+    sessionRequest: null,
     sessionsLoading: false,
     sessionsLoadError: "",
     targetReviewCache: {},
@@ -945,32 +950,71 @@ function rerenderSessionBackedView(view = currentView()) {
   if (view === "health") runDataHealthCheck();
 }
 
-async function ensureClientSessionsLoaded(clientId = state.activeClientId, { force = false } = {}) {
-  if (!clientId) return;
-  if (!force && (state.sessionsLoadedScope === "all" || (state.sessionsLoadedScope === "client" && state.sessionsLoadedClientId === clientId))) {
-    return;
-  }
+// Each load owns its writes until another view requests a different session scope.
+async function loadSessionScope({ clientId = "", scope, query = {}, append = false, errorMessage }) {
+  const request = Symbol("session load");
+  state.sessionRequest = request;
   state.sessionsLoading = true;
   state.sessionsLoadError = "";
-  rerenderSessionBackedView();
+  if (append) renderHistory();
+  else rerenderSessionBackedView();
   try {
-    const payload = await getClientSessions(clientId);
-    state.sessions = payload.sessions || [];
-    state.sessionsLoadedScope = "client";
+    const payload = clientId ? await getClientSessions(clientId, query) : await getVisibleSessions();
+    if (state.sessionRequest !== request) return false;
+    const sessions = payload.sessions || [];
+    if (append) {
+      const knownIds = new Set(loadedSessions().map(session => session.id));
+      state.sessions = [...loadedSessions(), ...sessions.filter(session => !knownIds.has(session.id))];
+      state.soapHistoryVisibleLimit += SOAP_SESSION_PAGE_SIZE;
+    } else {
+      state.sessions = sessions;
+    }
+    state.sessionsLoadedScope = scope;
     state.sessionsLoadedClientId = clientId;
-    state.sessionsLoadedStartDate = "";
-    state.sessionsLoadedEndDate = "";
+    state.sessionsLoadedStartDate = query.startDate || "";
+    state.sessionsLoadedEndDate = query.endDate || "";
+    state.sessionsLoadedOffset = 0;
+    state.sessionsLoadedLimit = query.limit || 0;
+    state.sessionsLoadedTotal = Number(payload.total ?? state.sessions.length);
+    state.sessionsLoadedHasMore = Boolean(payload.hasMore);
+    return true;
   } catch (error) {
-    state.sessions = [];
-    state.sessionsLoadedScope = "none";
-    state.sessionsLoadedClientId = "";
-    state.sessionsLoadedStartDate = "";
-    state.sessionsLoadedEndDate = "";
-    state.sessionsLoadError = error.message || "We couldn't load session data.";
+    if (state.sessionRequest !== request) return false;
+    if (!append) {
+      state.sessions = [];
+      state.sessionsLoadedScope = "none";
+      state.sessionsLoadedClientId = "";
+      state.sessionsLoadedStartDate = "";
+      state.sessionsLoadedEndDate = "";
+      state.sessionsLoadedOffset = 0;
+      state.sessionsLoadedLimit = 0;
+      state.sessionsLoadedTotal = 0;
+      state.sessionsLoadedHasMore = false;
+    }
+    state.sessionsLoadError = error.message || errorMessage;
+    return false;
   } finally {
-    state.sessionsLoading = false;
-    rerenderSessionBackedView();
+    if (state.sessionRequest === request) {
+      state.sessionsLoading = false;
+      if (append && currentView() === "soap") {
+        renderHistory();
+        renderSoapSummary();
+      } else {
+        rerenderSessionBackedView();
+      }
+    }
   }
+}
+
+function hasFullClientSessions(clientId) {
+  return state.sessionsLoadedScope === "all" ||
+    (state.sessionsLoadedScope === "client" && state.sessionsLoadedClientId === clientId);
+}
+
+async function ensureClientSessionsLoaded(clientId = state.activeClientId, { force = false } = {}) {
+  if (!clientId) return false;
+  if (!force && !state.sessionsLoading && hasFullClientSessions(clientId)) return true;
+  return loadSessionScope({ clientId, scope: "client", errorMessage: "We couldn't load session data." });
 }
 
 function recentClientSessionRange(clientId = state.activeClientId) {
@@ -984,100 +1028,25 @@ function recentClientSessionRange(clientId = state.activeClientId) {
 
 async function ensureRecentClientSessionsLoaded(clientId = state.activeClientId, { force = false } = {}) {
   if (!clientId) return;
-  const range = recentClientSessionRange(clientId);
-  if (!force && loadedSessionRangeMatches(clientId, range)) return;
-  state.sessionsLoading = true;
-  state.sessionsLoadError = "";
-  rerenderSessionBackedView("session");
-  try {
-    const payload = await getClientSessions(clientId, {
-      startDate: range.startDate,
-      endDate: range.endDate
-    });
-    state.sessions = payload.sessions || [];
-    state.sessionsLoadedScope = "clientRange";
-    state.sessionsLoadedClientId = clientId;
-    state.sessionsLoadedStartDate = range.startDate || "";
-    state.sessionsLoadedEndDate = range.endDate || "";
-  } catch (error) {
-    state.sessions = [];
-    state.sessionsLoadedScope = "none";
-    state.sessionsLoadedClientId = "";
-    state.sessionsLoadedStartDate = "";
-    state.sessionsLoadedEndDate = "";
-    state.sessionsLoadError = error.message || "We couldn't load recent session data.";
-  } finally {
-    state.sessionsLoading = false;
-    rerenderSessionBackedView("session");
-  }
+  const query = recentClientSessionRange(clientId);
+  if (!force && !state.sessionsLoading && loadedSessionRangeMatches(clientId, query)) return;
+  return loadSessionScope({ clientId, scope: "clientRange", query, errorMessage: "We couldn't load recent session data." });
 }
 
 async function ensureSoapSessionsLoaded(clientId = state.activeClientId, { force = false } = {}) {
   if (!clientId) return;
-  if (!force && loadedSessionPageMatches(clientId)) return;
-  state.sessionsLoading = true;
-  state.sessionsLoadError = "";
-  rerenderSessionBackedView("soap");
-  try {
-    const payload = await getClientSessions(clientId, {
-      limit: SOAP_SESSION_PAGE_SIZE,
-      offset: 0,
-      sort: "desc"
-    });
-    state.sessions = payload.sessions || [];
-    state.sessionsLoadedScope = "clientPage";
-    state.sessionsLoadedClientId = clientId;
-    state.sessionsLoadedStartDate = "";
-    state.sessionsLoadedEndDate = "";
-    state.sessionsLoadedOffset = 0;
-    state.sessionsLoadedLimit = SOAP_SESSION_PAGE_SIZE;
-    state.sessionsLoadedTotal = Number(payload.total || state.sessions.length);
-    state.sessionsLoadedHasMore = Boolean(payload.hasMore);
-  } catch (error) {
-    state.sessions = [];
-    state.sessionsLoadedScope = "none";
-    state.sessionsLoadedClientId = "";
-    state.sessionsLoadedStartDate = "";
-    state.sessionsLoadedEndDate = "";
-    state.sessionsLoadedOffset = 0;
-    state.sessionsLoadedLimit = 0;
-    state.sessionsLoadedTotal = 0;
-    state.sessionsLoadedHasMore = false;
-    state.sessionsLoadError = error.message || "We couldn't load SOAP history.";
-  } finally {
-    state.sessionsLoading = false;
-    rerenderSessionBackedView("soap");
-  }
+  if (!force && !state.sessionsLoading && loadedSessionPageMatches(clientId)) return;
+  return loadSessionScope({ clientId, scope: "clientPage",
+    query: { limit: SOAP_SESSION_PAGE_SIZE, offset: 0, sort: "desc" },
+    errorMessage: "We couldn't load SOAP history." });
 }
 
 async function loadMoreSoapSessions() {
   const clientId = state.activeClientId;
-  if (!clientId || state.sessionsLoading || !state.sessionsLoadedHasMore) return;
-  state.sessionsLoading = true;
-  state.sessionsLoadError = "";
-  renderHistory();
-  try {
-    const payload = await getClientSessions(clientId, {
-      limit: SOAP_SESSION_PAGE_SIZE,
-      offset: loadedSessions().length,
-      sort: "desc"
-    });
-    const knownIds = new Set(loadedSessions().map((session) => session.id));
-    const nextSessions = (payload.sessions || []).filter((session) => !knownIds.has(session.id));
-    state.sessions = [...loadedSessions(), ...nextSessions];
-    state.sessionsLoadedScope = "clientPage";
-    state.sessionsLoadedClientId = clientId;
-    state.sessionsLoadedLimit = SOAP_SESSION_PAGE_SIZE;
-    state.sessionsLoadedTotal = Number(payload.total || state.sessions.length);
-    state.sessionsLoadedHasMore = Boolean(payload.hasMore);
-    state.soapHistoryVisibleLimit += SOAP_SESSION_PAGE_SIZE;
-  } catch (error) {
-    state.sessionsLoadError = error.message || "We couldn't load more SOAP history.";
-  } finally {
-    state.sessionsLoading = false;
-    renderHistory();
-    renderSoapSummary();
-  }
+  if (!clientId || state.sessionsLoading || !loadedSessionPageMatches(clientId) || !state.sessionsLoadedHasMore) return;
+  return loadSessionScope({ clientId, scope: "clientPage", append: true,
+    query: { limit: SOAP_SESSION_PAGE_SIZE, offset: loadedSessions().length, sort: "desc" },
+    errorMessage: "We couldn't load more SOAP history." });
 }
 
 async function ensureGraphSessionsLoaded(clientId = state.activeClientId, { force = false } = {}) {
@@ -1099,28 +1068,8 @@ async function ensureReportSessionsLoaded(clientId = state.activeClientId, { for
 }
 
 async function ensureAllVisibleSessionsLoaded({ force = false } = {}) {
-  if (!force && state.sessionsLoadedScope === "all") return;
-  state.sessionsLoading = true;
-  state.sessionsLoadError = "";
-  rerenderSessionBackedView();
-  try {
-    const payload = await getVisibleSessions();
-    state.sessions = payload.sessions || [];
-    state.sessionsLoadedScope = "all";
-    state.sessionsLoadedClientId = "";
-    state.sessionsLoadedStartDate = "";
-    state.sessionsLoadedEndDate = "";
-  } catch (error) {
-    state.sessions = [];
-    state.sessionsLoadedScope = "none";
-    state.sessionsLoadedClientId = "";
-    state.sessionsLoadedStartDate = "";
-    state.sessionsLoadedEndDate = "";
-    state.sessionsLoadError = error.message || "We couldn't load session data.";
-  } finally {
-    state.sessionsLoading = false;
-    rerenderSessionBackedView();
-  }
+  if (!force && !state.sessionsLoading && state.sessionsLoadedScope === "all") return;
+  return loadSessionScope({ scope: "all", errorMessage: "We couldn't load session data." });
 }
 
 async function ensureSessionDataForView(view = currentView(), { force = false, clientId = state.activeClientId } = {}) {
@@ -1241,10 +1190,6 @@ async function refreshHistoricalImportDuplicateMetadata() {
       historicalImportMessage.textContent = error.message || "We couldn't load the import duplicate index.";
     }
   }
-}
-
-function reloadGraphSessionsForCurrentRange() {
-  void ensureSessionDataForView("graphs", { force: true, clientId: state.activeClientId });
 }
 
 function bindEvents() {
@@ -1907,6 +1852,8 @@ function resetSensitiveState() {
   state.selectedSessionId = null;
   state.selectedSoapEntryKey = "";
   state.activeClientId = "";
+  state.graphPhaseSaves = new Map();
+  state.reportCustomPhaseLines = {};
   state.active97155SessionId = "";
   state.activeDomain = "";
   state.activeGraphDomain = "";
@@ -1933,6 +1880,7 @@ function resetSensitiveState() {
   state.soapHistoryVisibleLimit = 40;
   state.reportChartObserver?.disconnect?.();
   state.reportChartObserver = null;
+  state.sessionRequest = null;
   state.sessionsLoadedScope = "none";
   state.sessionsLoadedClientId = "";
   state.sessionsLoadedStartDate = "";
@@ -2216,6 +2164,11 @@ function setActiveClient(clientId, { resetSession = true } = {}) {
   state.sessionDraftChecking = true;
   updateSessionDraftControls();
   if (state.activeClientId !== clientId) state.active97155SessionId = "";
+  if (state.activeClientId !== clientId) {
+    state.sessionRequest = null;
+    state.sessionsLoading = false;
+    closeProgramGraphModal();
+  }
   state.activeClientId = clientId;
   [
     workspaceClientSelect,
@@ -2243,7 +2196,7 @@ function setActiveClient(clientId, { resetSession = true } = {}) {
     syncSettingFromClient();
     resetRows();
   }
-  if (["client", "clientRange"].includes(state.sessionsLoadedScope) && state.sessionsLoadedClientId !== clientId) {
+  if (["client", "clientRange", "clientPage"].includes(state.sessionsLoadedScope) && state.sessionsLoadedClientId !== clientId) {
     state.sessions = [];
     state.sessionsLoadedScope = "none";
     state.sessionsLoadedClientId = "";
@@ -4590,6 +4543,7 @@ async function switchView(view) {
   if (!allowedViews().includes(view)) {
     view = allowedViews()[0] || "session";
   }
+  if (view !== "plan") closeProgramGraphModal();
   if (view !== "schedule") closeAppointmentDetails();
   document.querySelectorAll("[data-view-button]").forEach((button) => {
     const isActive = button.dataset.viewButton === view;
@@ -4603,6 +4557,7 @@ async function switchView(view) {
   });
   if (viewNeedsClientSessions(view) || viewNeedsAllVisibleSessions(view)) {
     await ensureSessionDataForView(view, { clientId: state.activeClientId });
+    if (currentView() !== view) return;
   }
   if (view === "schedule") await switchScheduleSubview(state.activeScheduleSubview);
   if (view === "clients") await refreshClientAssignments();
@@ -4623,7 +4578,7 @@ async function switchView(view) {
     refreshUsers(false);
     await refreshRbtFidelityHistory();
   }
-  syncWorkspaceUrl(view);
+  if (currentView() === view) syncWorkspaceUrl(view);
 }
 
 function scheduleDateValue(date) {
@@ -9393,7 +9348,7 @@ function renderReportAssessmentDraftFiles() {
 }
 
 function storedPhaseLinesForGraph(graphKey) {
-  return sanitizeCustomPhaseLines(state.reportCustomPhaseLines)[graphKey] || [];
+  return graphPhaseLineStoreForClient()[graphKey] || [];
 }
 
 function selectTreatmentPhaseRecord(lines = []) {
@@ -9411,27 +9366,20 @@ function selectTreatmentPhaseRecord(lines = []) {
   })[0] || null;
 }
 
-function normalizeGraphPhaseLineStore(source = {}) {
-  const sanitized = sanitizeCustomPhaseLines(source);
-  return Object.entries(sanitized).reduce((result, [graphKey, lines]) => {
-    const treatmentLine = selectTreatmentPhaseRecord(lines);
-    const nonTreatmentLines = lines.filter((line) => line.phaseType !== "treatment");
-    const graphLines = sanitizeCustomPhaseLines({
-      [graphKey]: [
-        ...nonTreatmentLines,
-        ...(treatmentLine ? [treatmentLine] : [])
-      ]
-    })[graphKey] || [];
-    if (graphLines.length) result[graphKey] = graphLines;
-    return result;
-  }, {});
-}
-
-function graphPhaseLineStoreForClient(client = currentClient()) {
-  return normalizeGraphPhaseLineStore(client?.profile?.graphPhaseLines || {});
+function graphPhaseLineStoreForClient(client = currentClient(), legacy = client?.profile?.funderReport?.customPhaseLines) {
+  const pending = state.graphPhaseSaves.get(client?.id);
+  if (pending) return pending.store;
+  if (!client) return {};
+  const profileLines = client.profile?.graphPhaseLines;
+  const cached = state.graphPhaseCache.get(client);
+  if (cached && cached.profileLines === profileLines && cached.legacy === legacy) return cached.store;
+  const store = sanitizeCustomPhaseLines(graphPhaseStoreSource(client.profile, legacy));
+  state.graphPhaseCache.set(client, { profileLines, legacy, store });
+  return store;
 }
 
 function syncGraphPhaseLineState(client = currentClient()) {
+  if (client?.id !== currentClient()?.id) return;
   state.reportCustomPhaseLines = graphPhaseLineStoreForClient(client);
 }
 
@@ -9444,30 +9392,30 @@ function treatmentPhaseRecordForGraph(graphKey) {
 }
 
 function setPhaseLinesForGraph(graphKey, lines) {
-  const currentStore = normalizeGraphPhaseLineStore(state.reportCustomPhaseLines);
-  const sanitizedLines = sanitizeCustomPhaseLines({ [graphKey]: Array.isArray(lines) ? lines : [] })[graphKey] || [];
-  const treatmentLine = selectTreatmentPhaseRecord(sanitizedLines);
-  const nonTreatmentLines = sanitizedLines.filter((line) => line.phaseType !== "treatment");
-  const graphLines = sanitizeCustomPhaseLines({
-    [graphKey]: [
-      ...nonTreatmentLines,
-      ...(treatmentLine ? [treatmentLine] : [])
-    ]
-  })[graphKey] || [];
+  const client = currentClient();
+  if (!client) return;
+  const currentStore = { ...graphPhaseLineStoreForClient(client) };
+  const graphLines = sanitizeCustomPhaseLines({ [graphKey]: lines })[graphKey] || [];
   if (graphLines.length) {
     currentStore[graphKey] = graphLines;
   } else {
+    const removed = currentStore[graphKey] || [];
     delete currentStore[graphKey];
+    // An explicitly cleared final graph must keep the legacy report fallback suppressed.
+    if (removed.length && !Object.keys(currentStore).length && Object.keys(sanitizeCustomPhaseLines(client.profile?.funderReport?.customPhaseLines)).length) {
+      currentStore[graphKey] = removed.map(line => ({ ...line, deleted: true }));
+    }
   }
+  const previous = state.graphPhaseSaves.get(client.id);
+  state.graphPhaseSaves.set(client.id, { graphKey, store: currentStore, save: previous?.save });
   state.reportCustomPhaseLines = currentStore;
 }
 
 function setCustomPhaseLinesForGraph(graphKey, lines) {
-  const treatmentOverride = treatmentPhaseRecordForGraph(graphKey);
-  const nonTreatmentLines = (Array.isArray(lines) ? lines : []).filter((line) => line?.phaseType !== "treatment");
+  const retained = storedPhaseLinesForGraph(graphKey).filter((line) => line.phaseType !== "environmental" || line.deleted);
   setPhaseLinesForGraph(graphKey, [
-    ...nonTreatmentLines,
-    ...(treatmentOverride ? [treatmentOverride] : [])
+    ...retained,
+    ...lines
   ]);
 }
 
@@ -9514,11 +9462,25 @@ function buildTreatmentPhaseLineRecord(graphKey, values = {}) {
 
 async function persistGraphPhaseLinesForCurrentClient() {
   const client = currentClient();
-  if (!client) return null;
-  const updated = await updateClientGraphPhaseLines(client.id, sanitizeCustomPhaseLines(state.reportCustomPhaseLines));
-  replaceClient(updated);
-  syncGraphPhaseLineState(updated);
-  return updated;
+  const saves = state.graphPhaseSaves;
+  const pending = saves.get(client?.id);
+  if (!pending) return null;
+  const write = async () => {
+    if (saves !== state.graphPhaseSaves) throw new Error("The signed-in session changed.");
+    const updated = await updateClientGraphPhaseLines(client.id, pending.store, pending.graphKey);
+    if (saves === state.graphPhaseSaves) replaceClient(updated);
+    return updated;
+  };
+  // Every queued payload includes preceding edits. A failed write invalidates its dependents.
+  pending.save = pending.save ? pending.save.then(write) : write();
+  try {
+    return await pending.save;
+  } finally {
+    if (saves.get(client.id) === pending) {
+      saves.delete(client.id);
+      if (saves === state.graphPhaseSaves && client.id === currentClient()?.id) syncGraphPhaseLineState();
+    }
+  }
 }
 
 function graphSeriesDateRange(series = []) {
@@ -9962,7 +9924,7 @@ function currentFunderReportDraft() {
       compactGraphAnalysis: true
     },
     assessmentDocuments,
-    customPhaseLines: sanitizeCustomPhaseLines(state.reportCustomPhaseLines),
+    customPhaseLines: graphPhaseLineStoreForClient(),
     editedGraphAnalysis: structuredClone(existingDraft.editedGraphAnalysis || {}),
     existingDraft
   });
@@ -9975,7 +9937,6 @@ function applyFunderReportDraft(draft = {}) {
   const graphPreferences = draft.settings?.graphPreferences || {};
   const generatedSectionAutofill = draft.metadata?.generatedSectionAutofill || {};
   const restoredAssessmentDocuments = sanitizeAssessmentDocumentRefs(draft.assessmentDocuments || {});
-  const persistedPhaseLines = graphPhaseLineStoreForClient(currentClient());
   state.reportAssessmentDocuments = {
     assessmentGrid: Object.hasOwn(draft.assessmentDocuments || {}, "assessmentGrid")
       ? restoredAssessmentDocuments.assessmentGrid
@@ -9984,9 +9945,7 @@ function applyFunderReportDraft(draft = {}) {
       ? restoredAssessmentDocuments.standardizedAssessmentGrid
       : reportAssessmentDocumentRefsFromClient("standardizedAssessmentGrid")
   };
-  state.reportCustomPhaseLines = Object.keys(persistedPhaseLines).length
-    ? persistedPhaseLines
-    : sanitizeCustomPhaseLines(draft.customPhaseLines || {});
+  state.reportCustomPhaseLines = graphPhaseLineStoreForClient(currentClient(), draft.customPhaseLines);
   reportGraphPreferenceKeys(draft.clinicalSnapshot).forEach((key) => {
     if (Object.hasOwn(graphPreferences, key)) {
       state.graphTrendVisibility[key] = Boolean(graphPreferences[key]);
@@ -10864,7 +10823,7 @@ function renderHistoricalPhaseControls(program) {
 }
 
 function renderProgramPhaseControls(program) {
-  const records = currentClient()?.profile?.graphPhaseLines?.[`skill:${program.id}`] || [];
+  const records = storedPhaseLinesForGraph(`skill:${program.id}`);
   const date = currentPlanChangeDate();
   // effectiveAt is the server's saved action time. A slightly slower client
   // clock must not hide an already-confirmed transition in the current-phase UI.
@@ -11132,32 +11091,24 @@ async function handlePlanClick(event) {
     return;
   }
   const historicalGraph = event.target.closest("[data-open-historical-graph]");
-  if (historicalGraph) {
-    historicalGraph.disabled = true;
-    try {
-      const clientId = currentClient()?.id;
-      await ensureClientSessionsLoaded(clientId);
-      if (currentClient()?.id === clientId) openProgramGraphModal(historicalGraph.dataset.openHistoricalGraph, true);
-    } catch (error) { planMessage.textContent = error.message; }
-    finally { historicalGraph.disabled = false; }
-    return;
-  }
-  const openProgramGraph = event.target.closest("[data-open-plan-graph]");
-  if (openProgramGraph) {
-    if (openProgramGraph.disabled) return;
+  const graphButton = historicalGraph || event.target.closest("[data-open-plan-graph]");
+  if (graphButton) {
+    if (graphButton.disabled) return;
     const clientId = currentClient()?.id;
     if (!clientId) return;
-    openProgramGraph.disabled = true;
+    graphButton.disabled = true;
     planMessage.textContent = "Loading program graph…";
     try {
-      await ensureClientSessionsLoaded(clientId);
-      if (currentClient()?.id !== clientId) return;
+      const loaded = await ensureClientSessionsLoaded(clientId);
+      if (currentView() !== "plan" || currentClient()?.id !== clientId) return;
       if (state.sessionsLoadError) throw new Error(state.sessionsLoadError);
-      openProgramGraphModal(openProgramGraph.dataset.openPlanGraph);
       planMessage.textContent = "";
+      if (!loaded) return;
+      if (historicalGraph) openProgramGraphModal(graphButton.dataset.openHistoricalGraph, true);
+      else openProgramGraphModal(graphButton.dataset.openPlanGraph);
     } catch (error) {
       if (currentClient()?.id === clientId) planMessage.textContent = error.message || "We couldn't load program graph data.";
-    } finally { openProgramGraph.disabled = false; }
+    } finally { graphButton.disabled = false; }
     return;
   }
   const openBehaviorGraph = event.target.closest("[data-open-plan-behavior-graph]");
@@ -11321,23 +11272,31 @@ function handleProgramGraphModalClick(event) {
   }
 }
 
-function openProgramGraphModal(programId, historicalOnly = false) {
+function openProgramGraphModal(programId, historicalOnly = false, selection = { preset: "all", startDate: "", endDate: "" }) {
   const program = (historicalOnly ? historicalProgramsForPlan() : clientPrograms()).find((item) => item.id === programId);
   if (!program) return;
-  const chart = buildProgramSkillChart(program, currentSessions().slice().reverse());
+  const range = behaviorGraphRange(selection.preset, selection);
+  const chart = buildProgramSkillChart(program, skillGraphSessions(range));
   const chartSettings = skillChartSettings(chart);
   const graphKey = graphTrendKey("skill", programId);
   const phaseConfig = graphPhaseConfig(graphKey, chart.series, masteryMarkersForProgram(program.id));
+  programGraphModalCanvas.dataset.programChart = programId;
   programGraphModalTitle.textContent = program.name;
-  programGraphModalSubtitle.textContent = `${program.domain || "General"}${chart.series.length ? ` - ${chart.series.length} target graph${chart.series.length === 1 ? "" : "s"}` : ""}`;
+  programGraphModalSubtitle.textContent = `${program.domain || "General"} · ${graphDisplayRangeLabel(range)}${chart.series.length ? ` - ${chart.series.length} target graph${chart.series.length === 1 ? "" : "s"}` : ""}`;
   programGraphModalCanvas.classList.remove("hidden");
   programGraphModalCanvas.parentElement?.querySelector('[data-behavior-measurement-notice]')?.remove();
   programGraphModal.classList.remove("hidden");
   programGraphModal.setAttribute("aria-hidden", "false");
   programGraphModal.querySelector(".skill-measurement-controls")?.remove();
-  programGraphModalCanvas.insertAdjacentHTML("beforebegin", `<div class="skill-measurement-controls">${renderSkillMeasurementControl(chart)}</div>`);
-  bindSkillMeasurementControls(programGraphModal, () => openProgramGraphModal(programId, historicalOnly));
+  programGraphModalCanvas.insertAdjacentHTML("beforebegin", `<div class="skill-measurement-controls"><div data-plan-graph-range></div>${renderSkillMeasurementControl(chart)}</div>`);
+  const redraw = () => openProgramGraphModal(programId, historicalOnly, selection);
+  bindGraphRangePicker(programGraphModal.querySelector("[data-plan-graph-range]"), "plan-graph-range-preset", selection, range, (field, value) => {
+    selection[field] = value;
+    redraw();
+  });
+  bindSkillMeasurementControls(programGraphModal, redraw);
   requestAnimationFrame(() => {
+    if (programGraphModalCanvas.dataset.programChart !== programId) return;
     drawLineChart(programGraphModalCanvas, chart.series, {
       ...chartSettings,
       phaseMarkers: phaseConfig.phaseMarkers,
@@ -11423,8 +11382,7 @@ function resolvedBehaviorGraphRangePreset() {
   return authorization.startDate && authorization.endDate ? "authorization" : "last90";
 }
 
-function behaviorGraphRangeLabel() {
-  const preset = resolvedBehaviorGraphRangePreset();
+function behaviorGraphRangeLabel(preset) {
   return {
     last30: "Last 30 days",
     last60: "Last 60 days",
@@ -11437,12 +11395,10 @@ function behaviorGraphRangeLabel() {
   }[preset] || "Selected date range";
 }
 
-function behaviorGraphRange() {
-  const preset = resolvedBehaviorGraphRangePreset();
-  const sessions = currentSessions();
-  const lastDate = latestSessionDate(sessions) || currentClientSessionSummary().lastDate || "";
-  const authorization = currentAuthorizationRange();
+function behaviorGraphRange(preset = resolvedBehaviorGraphRangePreset(), custom = { startDate: state.behaviorGraphCustomStart, endDate: state.behaviorGraphCustomEnd }) {
+  if (preset === "all") return { preset, startDate: "", endDate: "", label: "All data" };
   if (preset === "authorization") {
+    const authorization = currentAuthorizationRange();
     return {
       preset,
       startDate: authorization.startDate || "",
@@ -11453,19 +11409,13 @@ function behaviorGraphRange() {
   if (preset === "custom") {
     return {
       preset,
-      startDate: state.behaviorGraphCustomStart || "",
-      endDate: state.behaviorGraphCustomEnd || "",
+      startDate: custom.startDate || "",
+      endDate: custom.endDate || "",
       label: "Custom date range"
     };
   }
-  if (preset === "all" || !lastDate) {
-    return {
-      preset,
-      startDate: "",
-      endDate: "",
-      label: preset === "all" ? "All data" : behaviorGraphRangeLabel()
-    };
-  }
+  const lastDate = latestSessionDate(currentSessions()) || currentClientSessionSummary().lastDate;
+  if (!lastDate) return { preset, startDate: "", endDate: "", label: behaviorGraphRangeLabel(preset) };
   const days = {
     last30: 30,
     last60: 60,
@@ -11477,8 +11427,25 @@ function behaviorGraphRange() {
     preset,
     startDate: shiftIsoDate(lastDate, -(days - 1)),
     endDate: lastDate,
-    label: behaviorGraphRangeLabel()
+    label: behaviorGraphRangeLabel(preset)
   };
+}
+
+function skillGraphRange() {
+  return behaviorGraphRange(state.behaviorGraphRangePreset === "default" ? "all" : state.behaviorGraphRangePreset);
+}
+
+function graphDisplayRangeLabel(range) {
+  const dates = [range.startDate, range.endDate].filter(Boolean);
+  if (dates.length === 2) return `${range.label} · ${dates.join(" – ")}`;
+  if (range.startDate) return `${range.label} · From ${range.startDate}`;
+  if (range.endDate) return `${range.label} · Through ${range.endDate}`;
+  return range.label;
+}
+
+function skillGraphSessions(range = skillGraphRange()) {
+  if (!hasFullClientSessions(state.activeClientId)) return [];
+  return filterSessionsByGraphRange(currentSessions().slice().reverse(), range);
 }
 
 function sessionsWithinRange(sessions, range) {
@@ -11507,6 +11474,7 @@ function openBehaviorGraphModal(behaviorId) {
   if (!chart) return;
   const graphKey = graphTrendKey("behavior", behaviorId);
   const phaseConfig = graphPhaseConfig(graphKey, chart.series);
+  delete programGraphModalCanvas.dataset.programChart;
   programGraphModalTitle.textContent = chart.behavior.name;
   programGraphModalSubtitle.textContent = `Behavior reduction - ${behaviorMeasurementLabel(behaviorMeasurementGate(chart.series).type)}`;
   programGraphModal.querySelector(".skill-measurement-controls")?.remove();
@@ -11542,6 +11510,7 @@ function openBehaviorGraphModal(behaviorId) {
 }
 
 function closeProgramGraphModal() {
+  delete programGraphModalCanvas.dataset.programChart;
   programGraphModal.classList.add("hidden");
   programGraphModal.setAttribute("aria-hidden", "true");
   if (programGraphModalLegend) programGraphModalLegend.innerHTML = "";
@@ -13025,7 +12994,7 @@ function phaseLineSeriesFromPanel(chartPanel) {
     : currentSessions().slice().reverse();
   if (graphKey.startsWith("skill:")) {
     const program = clientPrograms().find((item) => item.id === graphKey.slice("skill:".length));
-    return program ? buildProgramSkillChart(program, sessions)?.series || [] : [];
+    return program ? buildProgramSkillChart(program, currentView() === "graphs" ? skillGraphSessions() : sessions).series : [];
   }
   if (graphKey === "behavior:overview") {
     return behaviorChartSeries(sessions);
@@ -13542,6 +13511,7 @@ function renderCharts() {
     state.graphAnalysisTaskId = 0;
   }
   if (state.sessionsLoading) {
+    graphRangeControls.innerHTML = "";
     renderGraphScopeTabs();
     skillCharts.innerHTML = '<article class="chart-panel"><p class="muted">Loading graph data...</p></article>';
     behaviorCharts.innerHTML = "";
@@ -13551,10 +13521,9 @@ function renderCharts() {
     return;
   }
 
-  const allSessions = currentSessions().slice().reverse();
-  const range = behaviorGraphRange();
-  const sessions = filterSessionsByGraphRange(allSessions, range);
   const scope = graphScopeVisibility(state.activeGraphTab);
+  const range = scope.showSkillCharts ? skillGraphRange() : behaviorGraphRange();
+  renderGraphRangeControls(range);
   renderGraphScopeTabs();
   if (graphsMessage) {
     graphsMessage.textContent = state.sessionsLoadError || "";
@@ -13565,12 +13534,14 @@ function renderCharts() {
   graphDomainTabs.classList.toggle("hidden", !scope.showSkillCharts);
   try {
     if (scope.showSkillCharts) {
-      renderSkillCharts(sessions);
+      renderSkillCharts(range);
       behaviorCharts.innerHTML = "";
       parentTrainingCharts.innerHTML = "";
       return;
     }
 
+    const allSessions = currentSessions().slice().reverse();
+    const sessions = filterSessionsByGraphRange(allSessions, range);
     if (scope.showParentTrainingCharts) {
       skillCharts.innerHTML = "";
       behaviorCharts.innerHTML = "";
@@ -13663,12 +13634,19 @@ function renderCharts() {
   }
 }
 
-function renderBehaviorGraphControls() {
-  if (!behaviorGraphControls) return;
-  const range = behaviorGraphRange();
-  const currentPreset = resolvedBehaviorGraphRangePreset();
+function renderGraphRangeControls(range) {
+  const fields = { preset: "behaviorGraphRangePreset", startDate: "behaviorGraphCustomStart", endDate: "behaviorGraphCustomEnd" };
+  const selection = { preset: state.behaviorGraphRangePreset, startDate: state.behaviorGraphCustomStart, endDate: state.behaviorGraphCustomEnd };
+  bindGraphRangePicker(graphRangeControls, "behavior-graph-range-preset", selection, range, (field, value) => {
+    state[fields[field]] = value;
+    renderCharts();
+  });
+}
+
+function bindGraphRangePicker(container, presetId, selection, range, onChange) {
+  const currentPreset = selection.preset;
   const options = [
-    ["default", "Default"],
+    ...(container === graphRangeControls ? [["default", "Default"]] : []),
     ["last30", "Last 30 days"],
     ["last60", "Last 60 days"],
     ["last90", "Last 90 days"],
@@ -13678,6 +13656,36 @@ function renderBehaviorGraphControls() {
     ["all", "All data"],
     ["custom", "Custom date range"]
   ];
+  container.innerHTML = `
+    <section class="graph-controls" aria-label="Graph date range">
+      <div class="graph-controls-row">
+        <label>
+          Date range
+          <select id="${presetId}" data-range-field="preset">
+            ${options.map(([value, label]) => `<option value="${escapeHtml(value)}" ${value === currentPreset ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
+          </select>
+        </label>
+        ${currentPreset === "custom" ? `
+          <label>
+            Start date
+            <input type="date" data-range-field="startDate" value="${escapeHtml(selection.startDate || "")}">
+          </label>
+          <label>
+            End date
+            <input type="date" data-range-field="endDate" value="${escapeHtml(selection.endDate || "")}">
+          </label>
+        ` : ""}
+        <span class="graph-range-note">${escapeHtml(graphDisplayRangeLabel(range))}</span>
+      </div>
+    </section>
+  `;
+  for (const control of container.querySelectorAll("[data-range-field]")) {
+    control.addEventListener("change", () => onChange(control.dataset.rangeField, control.value));
+  }
+}
+
+function renderBehaviorGraphControls() {
+  if (!behaviorGraphControls) return;
   const toggleMarkup = clientBehaviors().map((behavior) => `
     <label class="graph-toggle-pill">
       <input type="checkbox" data-behavior-visibility="${escapeHtml(behavior.id)}" ${state.hiddenBehaviorSeries[behavior.id] ? "" : "checked"}>
@@ -13687,22 +13695,6 @@ function renderBehaviorGraphControls() {
   behaviorGraphControls.innerHTML = `
     <section class="graph-controls" aria-label="Behavior graph controls">
       <div class="graph-controls-row">
-        <label>
-          Date range
-          <select id="behavior-graph-range-preset">
-            ${options.map(([value, label]) => `<option value="${escapeHtml(value)}" ${value === currentPreset ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}
-          </select>
-        </label>
-        ${currentPreset === "custom" ? `
-          <label>
-            Start date
-            <input type="date" id="behavior-graph-custom-start" value="${escapeHtml(state.behaviorGraphCustomStart || "")}">
-          </label>
-          <label>
-            End date
-            <input type="date" id="behavior-graph-custom-end" value="${escapeHtml(state.behaviorGraphCustomEnd || "")}">
-          </label>
-        ` : ""}
         <label class="graph-toggle-pill">
           <input type="checkbox" id="behavior-graph-show-points" ${state.behaviorGraphShowPoints ? "checked" : ""}>
           <span>Show data points</span>
@@ -13718,23 +13710,8 @@ function renderBehaviorGraphControls() {
           <div class="graph-toggle-list">${toggleMarkup || '<span class="muted">No behaviors configured.</span>'}</div>
         </div>
       </div>
-      <p class="graph-range-note">
-        Viewing <strong>${escapeHtml(range.label)}</strong>. Tooltip inspection still shows exact dates and values.
-      </p>
     </section>
   `;
-  behaviorGraphControls.querySelector("#behavior-graph-range-preset")?.addEventListener("change", (event) => {
-    state.behaviorGraphRangePreset = event.target.value;
-    reloadGraphSessionsForCurrentRange();
-  });
-  behaviorGraphControls.querySelector("#behavior-graph-custom-start")?.addEventListener("change", (event) => {
-    state.behaviorGraphCustomStart = event.target.value;
-    reloadGraphSessionsForCurrentRange();
-  });
-  behaviorGraphControls.querySelector("#behavior-graph-custom-end")?.addEventListener("change", (event) => {
-    state.behaviorGraphCustomEnd = event.target.value;
-    reloadGraphSessionsForCurrentRange();
-  });
   behaviorGraphControls.querySelector("#behavior-graph-show-points")?.addEventListener("change", (event) => {
     state.behaviorGraphShowPoints = event.target.checked;
     renderCharts();
@@ -13806,8 +13783,8 @@ async function queueGraphAnalysisBatch(tasks, token = state.graphAnalysisRenderT
   }
 }
 
-function renderSkillCharts(sessions) {
-  const groups = buildSkillChartsByDomain(sessions);
+function renderSkillCharts(range) {
+  const groups = buildSkillChartsByDomain(skillGraphSessions(range));
   const renderToken = state.graphAnalysisRenderToken;
   renderGraphDomainTabs(groups);
 
@@ -13823,7 +13800,7 @@ function renderSkillCharts(sessions) {
       maxY: 100,
       yStep: 10,
       yLabel: "Percent correct",
-      emptyMessage: "Save a session to graph target percent correct"
+      emptyMessage: "No skill observations in this date range"
     });
     return;
   }
@@ -13850,7 +13827,7 @@ function renderSkillCharts(sessions) {
     </section>
   `).join("");
 
-  bindSkillMeasurementControls(skillCharts, () => renderSkillCharts(sessions));
+  bindSkillMeasurementControls(skillCharts, renderCharts);
   const analysisTasks = [];
   visibleGroups.flatMap((group) => group.charts).forEach((chart) => {
     const graphKey = graphTrendKey("skill", chart.program.id);
@@ -13900,15 +13877,18 @@ function buildSkillChartsByDomain(sessions) {
 
 function buildProgramSkillChart(program, sessions, context = null) {
   const targets = context ? program.targets || [] : configuredTargetsForProgram(program);
-  const observations = targets.flatMap((target) => sessions.flatMap((session) => {
+  const targetIds = new Set(targets.map(target => target.id));
+  const observations = sessions.flatMap((session) => {
     const entries = session.clinicalDataOnly
       ? (session.programs || []).flatMap(group => (group.targets || []).map(entry => ({...entry,programId:group.programId})))
       : targetEntries(session);
     return entries.filter(isActualTargetEntry)
-      .filter(item => item.programId === program.id && item.targetId === target.id)
-      .map(entry => ({...entry, provider:graphObservationProvider(session,entry),x:session.date,
-        sessionId:session.id,programId:program.id,targetId:target.id,note:session.notes || ""}));
-  }));
+      .filter(entry => entry.programId === program.id && targetIds.has(entry.targetId))
+      .map(entry => ({
+        ...entry, provider: graphObservationProvider(session, entry), x: session.date,
+        sessionId: session.id, note: session.notes || ""
+      }));
+  });
   return buildSkillMeasurementChart(program, targets, observations,
     state.skillGraphMeasurements[`${state.activeClientId}:${program.id}`]);
 }
@@ -14261,7 +14241,7 @@ function drawSkillChartSet(sessions, container, chartAttribute, includeProgramIn
       maxY: 100,
       yStep: 10,
       yLabel: "Percent correct",
-      emptyMessage: "Save a session to graph target percent correct"
+      emptyMessage: "No skill observations in this date range"
     });
     return;
   }

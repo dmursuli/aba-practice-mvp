@@ -441,11 +441,11 @@ export async function setPrimaryClientServiceLocation(clientId, locationId) {
   return parseResponse(response);
 }
 
-export async function updateClientGraphPhaseLines(clientId, graphPhaseLines) {
+export async function updateClientGraphPhaseLines(clientId, graphPhaseLines, graphKey) {
   const response = await fetch(`/api/clients/${clientId}/graph-phase-lines`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ graphPhaseLines })
+    body: JSON.stringify({ graphPhaseLines, graphKey })
   });
   return parseResponse(response);
 }

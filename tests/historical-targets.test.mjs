@@ -58,7 +58,7 @@ test('removed program supports one program-wide historical decision but never be
 test('historical UI exposes read-only names, graph access and program controls without session hydration',async()=>{
  const {client,sessions}=fixture();
  const snapshot=buildTargetReviewSummary(client,sessions);
- const sandbox={targetReviewCacheEntry:()=>({status:'ready',snapshot}),state:{historicalPhaseProgramId:'removed'},
+ const sandbox={storedPhaseLinesForGraph:key=>client.profile.graphPhaseLines?.[key] || [],targetReviewCacheEntry:()=>({status:'ready',snapshot}),state:{historicalPhaseProgramId:'removed'},
   currentClient:()=>client,currentPlanChangeDate:()=>'2026-11-24',canEditClinical:()=>true,escapeHtml:String,formatGraphDate:String,
   clinicalPhaseOf,programPhaseAt,currentSessions:()=>{throw Error('No hydration permitted');}};
  vm.createContext(sandbox);
@@ -110,7 +110,7 @@ test('historical review and classification use the compact inventory without loa
 test('historical graph loads session data only after an explicit graph action',async()=>{
  const {client}=fixture();let loads=0,opened;
  const button={dataset:{openHistoricalGraph:'removed'},disabled:false};
- const sandbox={currentClient:()=>client,ensureClientSessionsLoaded:async()=>loads++,
+ const sandbox={state:{},currentView:()=>"plan",currentClient:()=>client,ensureClientSessionsLoaded:async()=>{loads++;return true;},
   openProgramGraphModal:(...args)=>opened=args,planMessage:{}};
  vm.createContext(sandbox);vm.runInContext(extract('handlePlanClick'),sandbox);
  await sandbox.handlePlanClick({target:{closest:selector=>selector==='[data-open-historical-graph]'?button:null}});

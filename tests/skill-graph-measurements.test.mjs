@@ -76,14 +76,18 @@ let browser;
 before(async()=>{browser=await chromium.launch({headless:true});});
 after(async()=>{await browser?.close();});
 
-async function fixture(t, points=observations) {
+async function fixture(t, points=observations, chartTargets=targets, savedClient={}) {
   const page=await browser.newPage();t.after(()=>page.close());
+  page.on('pageerror', error => console.error('BROWSER ERROR:', error.message));
+  page.on('console', message => {
+    if (message.type() === 'error') console.error('BROWSER CONSOLE:', message.text());
+  });
   await page.route('**/*',route=>route.abort());
-  await page.setContent(`<style>${read('styles.css')}</style><main class="graphs-shell" data-view-panel="graphs"><section class="graphs-panel"><div id="skills"></div></section></main><div id="modal" class="modal-shell hidden"><h2></h2><p></p><canvas></canvas><div id="modal-legend"></div><div id="modal-analysis"></div></div>`);
+  await page.setContent(`<style>${read('styles.css')}</style><main class="graphs-shell" data-view-panel="graphs"><section class="graphs-panel"><div id="ranges"></div><div id="skills"></div></section></main><div id="modal" class="modal-shell hidden"><h2></h2><p></p><canvas></canvas><div id="modal-legend"></div><div id="modal-analysis"></div></div>`);
   const moduleSource=read('report-snapshot.js')+'\n'+read('graph-values.js')+'\n'+read('skill-graph-measurements.js').replace(/^import .*;$/gm,'')+'\n'+read('charts.js').replace(/^import .*;$/gm,'');
-  const names=['buildProgramSkillChart','skillChartSettings','buildSkillChartsByDomain','renderSkillCharts','renderSkillMeasurementControl','bindSkillMeasurementControls','drawSkillChartSet','openProgramGraphModal','handleGraphAnalysisControlChange','renderGraphLegendMarkup','renderReportProgramInfo'];
+  const names=['bindGraphRangePicker','graphDisplayRangeLabel','resolvedBehaviorGraphRangePreset','masteryMarkersForProgram','graphPhaseLineStoreForClient','storedPhaseLinesForGraph','graphPhaseConfig','graphPhaseMarkers','customPhaseLinesForGraph','graphTreatmentPhaseLine','treatmentPhaseRecordForGraph','selectTreatmentPhaseRecord','configuredTargetsForProgram','skillGraphRange','skillGraphSessions','behaviorGraphRange','behaviorGraphRangeLabel','latestSessionDate','filterSessionsByGraphRange','hasFullClientSessions','renderGraphRangeControls','renderCharts','buildProgramSkillChart','skillChartSettings','buildSkillChartsByDomain','renderSkillCharts','renderSkillMeasurementControl','bindSkillMeasurementControls','drawSkillChartSet','openProgramGraphModal','handleGraphAnalysisControlChange','renderGraphLegendMarkup','renderReportProgramInfo'];
   await page.addScriptTag({type:'module',content:moduleSource+`
-    const state={activeClientId:'client',skillGraphMeasurements:{},graphAnalysisRenderToken:0,activeGraphDomain:'',graphTrendVisibility:{'skill:p':true}};
+    const state={sessionsLoadedScope:'client',sessionsLoadedClientId:'client',activeGraphTab:'skills',behaviorGraphRangePreset:'default',activeClientId:'client',skillGraphMeasurements:{},graphPhaseSaves:new Map(),graphPhaseCache:new WeakMap(),graphAnalysisRenderToken:0,activeGraphDomain:'',graphTrendVisibility:{'skill:p':true}};
     const skillCharts=document.querySelector('#skills');
     const programGraphModal=document.querySelector('#modal');
     const programGraphModalTitle=programGraphModal.querySelector('h2');
@@ -91,19 +95,26 @@ async function fixture(t, points=observations) {
     const programGraphModalCanvas=programGraphModal.querySelector('canvas');
     const programGraphModalLegend=document.querySelector('#modal-legend');
     const programGraphModalAnalysis=document.querySelector('#modal-analysis');
-    const program=${JSON.stringify(program)}, targets=${JSON.stringify(targets)};
+    const program=${JSON.stringify(program)}, targets=${JSON.stringify(chartTargets)};
     const sessions=${JSON.stringify(points)}.map((entry,i)=>({id:'session-'+i,date:entry.x,entry}));
-    const currentSessions=()=>sessions;
-    const configuredTargetsForProgram=()=>targets;
-    const targetEntries=session=>[{...session.entry,programId:program.id}];
+    const currentSessions=()=>sessions.slice().reverse();
+    const currentAuthorizationRange=()=>({startDate:'2026-07-01',endDate:'2026-12-31'});
+    const currentClientSessionSummary=()=>({});
+    const graphRangeControls=document.querySelector('#ranges');
+    const behaviorChartPanel=null,graphsMessage=null;
+    const behaviorCharts=document.createElement('div'),parentTrainingCharts=document.createElement('div'),graphDomainTabs=document.createElement('div');
+    const renderGraphScopeTabs=()=>{},graphScopeVisibility=()=>({showSkillCharts:true});
+    program.targets=targets;
+    const client={profile:{graphPhaseLines:{['skill:'+program.id]:[{id:'phase',phaseType:'treatment',date:'2026-04-02'}]}},...${JSON.stringify(savedClient)}};
+    const currentClient=()=>client, currentView=()=>'graphs';
+    import {sanitizeCustomPhaseLines,graphPhaseStoreSource} from ${JSON.stringify('data:text/javascript,'+encodeURIComponent(read('report-utils.js')))};
+    const targetEntries=session=>[{programId:program.id,...session.entry}];
     const isActualTargetEntry=()=>true;
     const clientPrograms=()=>[program];
     const groupedProgramsByDomain=programs=>[['Synthetic',programs]];
     const renderGraphDomainTabs=()=>{};
     const graphTrendKey=(kind,id)=>kind+':'+id;
     const trendLineEnabled=key=>state.graphTrendVisibility[key] ?? true;
-    const graphPhaseConfig=()=>({treatmentPhaseLine:{date:'2026-04-02'},phaseMarkers:[]});
-    const masteryMarkersForProgram=()=>[];
     const renderSkillDataManagerMarkup=()=>'';
     const renderCustomPhaseLineManager=()=>'';
     const renderGraphAnalysisMarkup=analysis=>'<p data-analysis>Baseline '+analysis.analyses[0]?.baselineLevel+'; Treatment '+analysis.analyses[0]?.treatmentLevel+'</p>';
@@ -113,7 +124,7 @@ async function fixture(t, points=observations) {
     ${names.map(extract).join('\n')}
     skillCharts.addEventListener("change",handleGraphAnalysisControlChange);
     programGraphModal.addEventListener("change",handleGraphAnalysisControlChange);
-    window.render=()=>renderSkillCharts(sessions);
+    window.render=renderCharts;
     window.renderReport=()=>drawSkillChartSet(sessions,skillCharts,'report-program-chart',true);
     const snapshot=sanitizeClinicalSnapshot({version:1,programs:[{...program,name:'Captured program',objective:'Captured objective',targets:targets.map(t=>({...t,name:'Captured '+t.name,status:'mastered'}))}],phases:{['skill:'+program.id]:{treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[{date:'2026-04-04',label:'Captured marker',detail:'Captured target'}]}}});
     window.renderSnapshot=()=>{
@@ -121,6 +132,11 @@ async function fixture(t, points=observations) {
       drawSkillChartSet(sessions,skillCharts,'report-program-chart',true,snapshot);
     };
     window.openSkillModal=()=>openProgramGraphModal(program.id);
+    window.chartData=canvas=>{
+      const {series,options}=canvas.__clinicalGraphRenderState;
+      return {programId:canvas.dataset.programChart,series:deriveProgramPhases(series,options),
+        events:canvas.__clinicalGraphLayout.events.map(event=>[event.id,event.date,event.intervalIndex])};
+    };
     window.modalState=()=>programGraphModalCanvas.__clinicalGraphRenderState;
     window.graphState=()=>document.querySelector('canvas').__clinicalGraphRenderState;
     window.render();
@@ -176,7 +192,7 @@ test('skill modal switches measurements without mixing historical points',async 
   const picker=page.locator('#modal').getByRole('combobox',{name:'Measurement'});
   await picker.selectOption('frequency');
   await page.waitForFunction(()=>modalState()?.options.yLabel==='Frequency');
-  assert.deepEqual(await page.evaluate(()=>modalState().series[0].points.map(p=>p.y)),[2,0]);
+  assert.deepEqual(await page.evaluate(()=>modalState().series[0].points.map(p=>p.y)),[0,2]);
   assert.match(await page.locator('#modal-analysis').textContent(),/raw counts/);
   await picker.selectOption('percent_correct');
   await page.waitForFunction(()=>modalState()?.options.yLabel==='Percent correct');
@@ -228,4 +244,55 @@ test('snapshot skill report keeps objective, target labels and phases while obse
   assert.equal(rendered.options.yLabel,'Frequency');
   assert.equal(rendered.options.treatmentPhaseLine.date,'2026-04-03');
   assert.deepEqual(rendered.series[0].points.map(p=>p.y),[0,2]);
+});
+
+test('planning and graphing render identical identified observations, phases and mastery intervals for each range', async t => {
+  const chartTargets = Array.from({length:12}, (_,i) => ({id:'t'+i, name:'Target '+i}));
+  const points = [
+    ...chartTargets.map(({id}) => ({targetId:id, x:'2026-05-10', independence:0})),
+    {targetId:'t0', x:'2026-06-10', independence:50},
+    {targetId:'t0', x:'2026-07-10', independence:100},
+    {targetId:'t1', x:'2026-07-11', independence:90},
+    {programId:'other', targetId:'t0', x:'2026-07-11', independence:1}
+  ];
+  const client = {
+    profile:{graphPhaseLines:{'skill:program':[{id:'start', phaseType:'environmental', clinicalPhase:'intervention',
+      historicalDecision:true, baselineBefore:true, date:'2026-06-10', label:'Treatment'}]}},
+    planChangeLog:['t0','t1'].map((targetId,i) => ({id:'mastery'+i, type:'target-status-changed', toStatus:'mastered',
+      targetId, programId:'program', date:'2026-07-1'+i}))
+  };
+  const page = await fixture(t, points, chartTargets, client);
+  await page.evaluate(() => openSkillModal());
+  async function compareViews() {
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const main = await page.locator('#skills canvas').evaluate(canvas => chartData(canvas));
+    const modal = await page.locator('#modal canvas').evaluate(canvas => chartData(canvas));
+    assert.deepEqual(main,modal);
+    assert.equal(main.programId,'program');
+    return main;
+  }
+  const full = await compareViews();
+  assert.deepEqual(full.series.map(item => item.meta.targetId), chartTargets.map(t => t.id));
+  assert.equal(full.series.flatMap(item => item.points).length,15);
+  assert.ok(full.series.every(item => item.points[0].effectiveProgramPhase === 'baseline'));
+  assert.deepEqual(full.events.map(([id]) => id).sort(), ['mastery0','mastery1','start']);
+  await page.selectOption('#behavior-graph-range-preset','authorization');
+  const planRange = page.locator('#plan-graph-range-preset');
+  assert.equal(await planRange.inputValue(), 'all');
+  assert.deepEqual(await page.locator('#modal canvas').evaluate(canvas => chartData(canvas)), full);
+  await planRange.selectOption('authorization');
+  const july = await compareViews();
+  assert.deepEqual(july.series.map(item => item.meta.targetId), ['t0','t1']);
+  assert.deepEqual(july.series.flatMap(item => item.points.map(p => [p.x,p.y,p.effectiveProgramPhase])),
+    [['2026-07-10',100,'intervention'],['2026-07-11',90,'intervention']]);
+  assert.deepEqual(july.events.map(([id]) => id).sort(), ['mastery0','mastery1']);
+  await planRange.selectOption('custom');
+  await page.locator('#modal').getByLabel('Start date').fill('2026-07-11');
+  await page.waitForFunction(() => modalState().series.length === 1);
+  assert.equal(await page.locator('#behavior-graph-range-preset').inputValue(),'authorization');
+  assert.deepEqual(await page.locator('#skills canvas').evaluate(canvas => chartData(canvas)), july);
+  await page.evaluate(() => openSkillModal());
+  assert.equal(await planRange.inputValue(),'all');
+  await page.selectOption('#behavior-graph-range-preset','all');
+  assert.deepEqual(await compareViews(),full);
 });

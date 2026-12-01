@@ -41,6 +41,7 @@ async function fixture(t, role = "admin", width = 1440) {
     const state = { currentUser: { role: ${JSON.stringify(role)} }, activeClientId: "synthetic-client", activeScheduleSubview: "calendar" };
     ${roleSource}
     function closeAppointmentDetails() {}
+    function closeProgramGraphModal() {}
     function viewNeedsClientSessions() { return false; }
     function viewNeedsAllVisibleSessions() { return false; }
     ${["switchScheduleSubview", "refreshClientAssignments", "ensureTargetReviewsLoaded", "renderCharts", "refreshHistoricalImportBatches", "refreshHistoricalImportDuplicateMetadata", "renderFunderReportPreview", "renderBillingExport", "refreshAuditLog", "runDataHealthCheck", "refreshUsers", "refreshRbtFidelityHistory"].map(name => `async function ${name}() {}`).join("\n")}

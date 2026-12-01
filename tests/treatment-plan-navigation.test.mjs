@@ -10,10 +10,10 @@ function graphSetup(scope){
  const button={dataset:{openPlanGraph:'p'},disabled:false};
  const state={activeClientId:'c',sessionsLoadedScope:scope,sessionsLoadedClientId:'c',sessions:['client','all'].includes(scope)?sessions:[],sessionsLoadError:''};
  const opened=[];
- const sandbox={state,currentClient:()=>client,rerenderSessionBackedView:()=>{},planMessage:{textContent:''},
+ const sandbox={state,currentView:()=>"plan",currentClient:()=>client,rerenderSessionBackedView:()=>{},planMessage:{textContent:''},
   getClientSessions:async()=>{fetches++;return await new Promise(resolve=>resolveFetch=resolve);},
   openProgramGraphModal:id=>opened.push({id,sessions:state.sessions})};
- vm.createContext(sandbox);vm.runInContext(['ensureClientSessionsLoaded','handlePlanClick'].map(extract).join('\n'),sandbox);
+ vm.createContext(sandbox);vm.runInContext(['loadSessionScope','hasFullClientSessions','ensureClientSessionsLoaded','handlePlanClick'].map(extract).join('\n'),sandbox);
  const click=()=>sandbox.handlePlanClick({target:{closest:selector=>selector==='[data-open-plan-graph]'?button:null}});
  return {sandbox,button,state,opened,click,sessions,fetches:()=>fetches,finish:value=>resolveFetch(value),switchClient:()=>client={id:'other'}};
 }
@@ -76,4 +76,39 @@ test('Mastered targets review spans all program statuses and domains independent
  assert.equal(s.planDomainTabs.innerHTML,'');
  s.planStatusTabs.mastered();assert.equal(s.state.activePlanReviewFilter,'');
  assert.deepEqual(programs,before);
+});
+
+test('late scoped responses cannot replace graph history, clear it on failure, or finish a newer load', async () => {
+  for (const olderLoad of ['ensureRecentClientSessionsLoaded','ensureSoapSessionsLoaded','loadMoreSoapSessions','ensureAllVisibleSessionsLoaded']) {
+    for (const fail of [false,true]) {
+      const state = { activeClientId:'c', sessionsLoadedClientId:'c', sessionsLoadedScope:'clientPage',
+        sessionsLoadedLimit:40, sessionsLoadedHasMore:true, sessions:[{id:'page'}] };
+      const requests = [];
+      const fetch = () => new Promise((resolve,reject) => requests.push({resolve,reject}));
+      const sandbox = {state, getClientSessions:fetch, getVisibleSessions:fetch, SOAP_SESSION_PAGE_SIZE:40,
+        recentClientSessionRange:()=>({startDate:'2026-07-01'}), rerenderSessionBackedView(){}, renderHistory(){}};
+      vm.createContext(sandbox);
+      vm.runInContext(['loadSessionScope','loadedSessions','loadedSessionRangeMatches','loadedSessionPageMatches',
+        'hasFullClientSessions','ensureGraphSessionsLoaded','ensureClientSessionsLoaded',olderLoad].map(extract).join('\n'),sandbox);
+      const older = olderLoad === 'ensureSoapSessionsLoaded' ? sandbox[olderLoad]('c',{force:true}) : sandbox[olderLoad]();
+      const graph = sandbox.ensureGraphSessionsLoaded('c');
+      assert.equal(requests.length,2);
+      const history = [{id:'may'},{id:'july'}];
+      if (!fail) {
+        requests[1].resolve({sessions:history});
+        await graph;
+        requests[0].resolve({sessions:[{id:'stale'}]});
+      } else {
+        requests[0].reject(Error('Stale failure'));
+        await older;
+        assert.equal(state.sessionsLoading,true);
+        requests[1].resolve({sessions:history});
+      }
+      await Promise.all([older,graph]);
+      assert.equal(state.sessionsLoadedScope,'client');
+      assert.deepEqual(state.sessions,history);
+      assert.equal(state.sessionsLoadError,'');
+      assert.equal(state.sessionsLoading,false);
+    }
+  }
 });
