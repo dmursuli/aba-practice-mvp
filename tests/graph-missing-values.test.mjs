@@ -38,7 +38,7 @@ test('skill graph values preserve zero counts and zero percent with actual trial
 
 test('graph builders retain unavailable dates as gaps and preserve zero and input records', () => {
   const app=readSource('app.js');
-  const names=['buildProgramSkillChart','behaviorChartSeries','buildBehaviorChart','buildParentTrainingChartModels'];
+  const names=['skillChartInputs','skillChartFromInputs','buildProgramSkillChart','behaviorChartSeries','buildBehaviorChart','buildParentTrainingChartModels'];
   const context=vm.createContext({graphObservationProvider,graphNumericValue,skillObservationValue,normalizeSkillDataCollectionType,
     buildSkillMeasurementChart, behaviorGraphMeasurement, state:{activeClientId:'synthetic',skillGraphMeasurements:{}},
     configuredTargetsForProgram:()=>[{id:'target',name:'Target'}],

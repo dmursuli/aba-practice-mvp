@@ -77,7 +77,7 @@ test('existing shared chart builder can graph an inventory program without resto
  const sandbox={configuredTargetsForProgram:p=>p.targets,buildSkillMeasurementChart,graphObservationProvider:()=>'',
   targetEntries:s=>s.programs.flatMap(p=>p.targets.map(t=>({...t,programId:p.programId}))),isActualTargetEntry:t=>Boolean(t.targetId),
   state:{activeClientId:'c',skillGraphMeasurements:{}}};
- vm.createContext(sandbox);vm.runInContext(extract('buildProgramSkillChart'),sandbox);
+ vm.createContext(sandbox);vm.runInContext(['skillChartInputs','skillChartFromInputs','buildProgramSkillChart'].map(extract).join('\n'),sandbox);
  const before=structuredClone({client,sessions});
  const chart=sandbox.buildProgramSkillChart(historical,sessions);
  assert.equal(chart.series.length,1);assert.deepEqual(Array.from(chart.series[0].points,p=>p.y),[60,60]);

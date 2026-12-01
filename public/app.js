@@ -1977,6 +1977,7 @@ function clearSensitiveDom() {
     targetStatusTabs,
     domainTabs,
     planDomainTabs,
+    graphDomainTabs,
     planReview,
     clientDocumentList,
     auditLogTable,
@@ -4543,6 +4544,7 @@ async function switchView(view) {
   if (!allowedViews().includes(view)) {
     view = allowedViews()[0] || "session";
   }
+  if (currentView() === "graphs" && view !== "graphs") state.graphAnalysisRenderToken += 1;
   if (view !== "plan") closeProgramGraphModal();
   if (view !== "schedule") closeAppointmentDetails();
   document.querySelectorAll("[data-view-button]").forEach((button) => {
@@ -4555,6 +4557,7 @@ async function switchView(view) {
   document.querySelectorAll("[data-view-panel]").forEach((panel) => {
     panel.classList.toggle("hidden", panel.dataset.viewPanel !== view);
   });
+  const graphTokenBeforeLoad = state.graphAnalysisRenderToken;
   if (viewNeedsClientSessions(view) || viewNeedsAllVisibleSessions(view)) {
     await ensureSessionDataForView(view, { clientId: state.activeClientId });
     if (currentView() !== view) return;
@@ -4565,7 +4568,7 @@ async function switchView(view) {
     await refreshClientAssignments();
     await ensureTargetReviewsLoaded(state.activeClientId, { force: true });
   }
-  if (view === "graphs") renderCharts();
+  if (view === "graphs" && graphTokenBeforeLoad === state.graphAnalysisRenderToken) renderCharts();
   if (view === "import") {
     void refreshHistoricalImportBatches(false);
     void refreshHistoricalImportDuplicateMetadata();
@@ -13511,6 +13514,7 @@ function renderCharts() {
     state.graphAnalysisTaskId = 0;
   }
   if (state.sessionsLoading) {
+    graphDomainTabs.innerHTML = "";
     graphRangeControls.innerHTML = "";
     renderGraphScopeTabs();
     skillCharts.innerHTML = '<article class="chart-panel"><p class="muted">Loading graph data...</p></article>';
@@ -13540,6 +13544,7 @@ function renderCharts() {
       return;
     }
 
+    graphDomainTabs.innerHTML = "";
     const allSessions = currentSessions().slice().reverse();
     const sessions = filterSessionsByGraphRange(allSessions, range);
     if (scope.showParentTrainingCharts) {
@@ -13737,6 +13742,7 @@ function renderGraphScopeTabs() {
   `).join("");
   graphScopeTabs.querySelectorAll("[data-graph-scope-tab]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (state.activeGraphTab === button.dataset.graphScopeTab) return;
       state.activeGraphTab = button.dataset.graphScopeTab;
       renderCharts();
     });
@@ -13783,10 +13789,13 @@ async function queueGraphAnalysisBatch(tasks, token = state.graphAnalysisRenderT
   }
 }
 
-function renderSkillCharts(range) {
-  const groups = buildSkillChartsByDomain(skillGraphSessions(range));
+function renderSkillCharts(range, groups = buildSkillChartsByDomain(skillGraphSessions(range))) {
   const renderToken = state.graphAnalysisRenderToken;
-  renderGraphDomainTabs(groups);
+  renderGraphDomainTabs(groups, () => {
+    state.graphAnalysisRenderToken += 1;
+    state.graphDataManagerRows = {};
+    renderSkillCharts(range, groups);
+  });
 
   if (!groups.length) {
     skillCharts.innerHTML = `
@@ -13813,84 +13822,109 @@ function renderSkillCharts(range) {
         <span>${group.charts.length} program${group.charts.length === 1 ? "" : "s"}</span>
       </div>
       <div class="chart-zone">
-        ${group.charts.map((chart) => `
-          <article class="chart-panel">
-            <h3>${chart.program.name}</h3>
-            ${renderSkillMeasurementControl(chart)}
-            <canvas data-program-chart="${chart.program.id}" width="760" height="320"></canvas>
-            ${renderGraphLegendMarkup(chart.series, { showTrendLine: trendLineEnabled(graphTrendKey("skill", chart.program.id)), graphKey: graphTrendKey("skill", chart.program.id) })}
-            <div data-program-analysis="${chart.program.id}"></div>
-            ${renderSkillDataManagerMarkup(chart)}
-          </article>
-        `).join("")}
+        ${group.charts.map(({program}) => `<article class="chart-panel" data-skill-panel="${escapeHtml(program.id)}"></article>`).join("")}
       </div>
     </section>
   `).join("");
 
-  bindSkillMeasurementControls(skillCharts, renderCharts);
   const analysisTasks = [];
-  visibleGroups.flatMap((group) => group.charts).forEach((chart) => {
-    const graphKey = graphTrendKey("skill", chart.program.id);
-    const phaseConfig = graphPhaseConfig(graphKey, chart.series, masteryMarkersForProgram(chart.program.id));
-    const chartSettings = skillChartSettings(chart);
-    drawLineChart(skillCharts.querySelector(`[data-program-chart="${chart.program.id}"]`), chart.series, {
-      layoutMode: "graphs",
-      ...chartSettings,
-      phaseMarkers: phaseConfig.phaseMarkers,
-      treatmentPhaseLine: phaseConfig.treatmentPhaseLine,
-      graphType: "skill",
-      showTrendLine: trendLineEnabled(graphKey)
-    });
-    const analysisMount = skillCharts.querySelector(`[data-program-analysis="${chart.program.id}"]`);
-    if (analysisMount) {
-      if (chartSettings.mode !== "percent_correct") {
-        analysisMount.innerHTML = '<p class="muted">Frequency observations are shown as raw counts.</p>';
-        return;
-      }
-      analysisMount.innerHTML = '<p class="muted">Loading graph analysis...</p>';
-      analysisTasks.push(() => {
-        const analysis = buildGraphAnalysis(chart.series, {
-          graphType: "skill",
-          phaseMarkers: phaseConfig.phaseMarkers,
-          treatmentPhaseLine: phaseConfig.treatmentPhaseLine
-        });
-        analysisMount.innerHTML = `
-          ${renderGraphAnalysisMarkup(analysis, graphKey, {
-            reportField: "progressSummary"
-          })}
-          ${renderCustomPhaseLineManager(graphKey, chart.series)}
-        `;
-      });
-    }
-  });
+  for (const input of visibleGroups.flatMap(group => group.charts)) {
+    const panel = skillCharts.querySelector(`[data-skill-panel="${CSS.escape(input.program.id)}"]`);
+    renderSkillProgramPanel(panel, input, analysisTasks);
+  }
   void queueGraphAnalysisBatch(analysisTasks, renderToken);
 }
 
+function renderSkillProgramPanel(panel, input, analysisTasks) {
+  const chart = skillChartFromInputs(input);
+  const graphKey = graphTrendKey("skill", chart.program.id);
+  panel.innerHTML = `
+    <h3>${escapeHtml(chart.program.name)}</h3>
+    ${renderSkillMeasurementControl(chart)}
+    <canvas data-program-chart="${escapeHtml(chart.program.id)}" width="760" height="320"></canvas>
+    ${renderGraphLegendMarkup(chart.series, { showTrendLine: trendLineEnabled(graphKey), graphKey })}
+    <div data-program-analysis="${escapeHtml(chart.program.id)}"></div>
+    ${renderSkillDataManagerMarkup(chart)}
+  `;
+  bindSkillMeasurementControls(panel, () => {
+    const tasks = [];
+    renderSkillProgramPanel(panel, input, tasks);
+    void queueGraphAnalysisBatch(tasks, state.graphAnalysisRenderToken);
+  });
+  const phaseConfig = graphPhaseConfig(graphKey, chart.series, masteryMarkersForProgram(chart.program.id));
+  const chartSettings = skillChartSettings(chart);
+  drawLineChart(panel.querySelector("canvas"), chart.series, {
+    layoutMode: "graphs",
+    ...chartSettings,
+    phaseMarkers: phaseConfig.phaseMarkers,
+    treatmentPhaseLine: phaseConfig.treatmentPhaseLine,
+    graphType: "skill",
+    showTrendLine: trendLineEnabled(graphKey)
+  });
+  const analysisMount = panel.querySelector("[data-program-analysis]");
+  if (analysisMount) {
+    if (chartSettings.mode !== "percent_correct") {
+      analysisMount.innerHTML = '<p class="muted">Frequency observations are shown as raw counts.</p>';
+      return;
+    }
+    analysisMount.innerHTML = '<p class="muted">Loading graph analysis...</p>';
+    analysisTasks.push(() => {
+      if (!analysisMount.isConnected) return;
+      const analysis = buildGraphAnalysis(chart.series, {
+        graphType: "skill",
+        phaseMarkers: phaseConfig.phaseMarkers,
+        treatmentPhaseLine: phaseConfig.treatmentPhaseLine
+      });
+      analysisMount.innerHTML = `
+        ${renderGraphAnalysisMarkup(analysis, graphKey, {
+          reportField: "progressSummary"
+        })}
+        ${renderCustomPhaseLineManager(graphKey, chart.series)}
+      `;
+    });
+  }
+}
+
 function buildSkillChartsByDomain(sessions) {
-  return groupedProgramsByDomain(clientPrograms())
+  const programs = clientPrograms();
+  const inputs = skillChartInputs(programs, sessions);
+  return groupedProgramsByDomain(programs)
     .map(([domain, domainPrograms]) => ({
       domain,
-      charts: domainPrograms.map((program) => buildProgramSkillChart(program, sessions)).filter((chart) => chart.series.length || chart.ambiguousCount)
+      charts: domainPrograms.map(program => inputs.get(program.id)).filter(input => input.observations.length)
     }))
-    .filter((group) => group.charts.length);
+    .filter(group => group.charts.length);
+}
+
+function skillChartInputs(programs, sessions, context = null) {
+  const inputs = new Map();
+  for (const program of programs) {
+    const targets = context ? program.targets || [] : configuredTargetsForProgram(program);
+    inputs.set(program.id, { program, targets, targetIds: new Set(targets.map(target => target.id)), observations: [] });
+  }
+  for (const session of sessions) {
+    const entries = session.clinicalDataOnly
+      ? (session.programs || []).flatMap(group => (group.targets || []).map(entry => ({ ...entry, programId: group.programId })))
+      : targetEntries(session);
+    for (const entry of entries) {
+      const input = inputs.get(entry.programId);
+      if (!input || !input.targetIds.has(entry.targetId) || !isActualTargetEntry(entry)) continue;
+      input.observations.push({
+        ...entry, provider: graphObservationProvider(session, entry), x: session.date,
+        sessionId: session.id, note: session.notes || ""
+      });
+    }
+  }
+  return inputs;
+}
+
+function skillChartFromInputs({program, targets, observations}) {
+  return buildSkillMeasurementChart(program, targets, observations,
+    state.skillGraphMeasurements[`${state.activeClientId}:${program.id}`]);
 }
 
 function buildProgramSkillChart(program, sessions, context = null) {
-  const targets = context ? program.targets || [] : configuredTargetsForProgram(program);
-  const targetIds = new Set(targets.map(target => target.id));
-  const observations = sessions.flatMap((session) => {
-    const entries = session.clinicalDataOnly
-      ? (session.programs || []).flatMap(group => (group.targets || []).map(entry => ({...entry,programId:group.programId})))
-      : targetEntries(session);
-    return entries.filter(isActualTargetEntry)
-      .filter(entry => entry.programId === program.id && targetIds.has(entry.targetId))
-      .map(entry => ({
-        ...entry, provider: graphObservationProvider(session, entry), x: session.date,
-        sessionId: session.id, note: session.notes || ""
-      }));
-  });
-  return buildSkillMeasurementChart(program, targets, observations,
-    state.skillGraphMeasurements[`${state.activeClientId}:${program.id}`]);
+  return skillChartFromInputs(skillChartInputs([program], sessions, context).get(program.id));
 }
 
 function skillChartSettings(chart) {
@@ -14198,7 +14232,7 @@ function renderParentTrainingDataManagerMarkup(chart) {
   `;
 }
 
-function renderGraphDomainTabs(groups) {
+function renderGraphDomainTabs(groups, redraw) {
   if (!graphDomainTabs) return;
   if (!groups.length) {
     graphDomainTabs.innerHTML = "";
@@ -14219,8 +14253,9 @@ function renderGraphDomainTabs(groups) {
   }).join("");
   graphDomainTabs.querySelectorAll("[data-graph-domain-tab]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (state.activeGraphDomain === button.dataset.graphDomainTab) return;
       state.activeGraphDomain = button.dataset.graphDomainTab;
-      renderCharts();
+      redraw();
     });
   });
 }

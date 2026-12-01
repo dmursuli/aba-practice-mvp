@@ -147,7 +147,7 @@ test('actual graph builder retains every same-target probe and later targets hav
  act('save-observation',{targetId:'b',value:60},'50');act('save-observation',{targetId:'a',value:70},'51');
  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const ctx=vm.createContext({buildSkillMeasurementChart,configuredTargetsForProgram:p=>p.targets,graphObservationProvider:()=>actor.name,isActualTargetEntry:p=>!!p.targetId,state:{activeClientId:'c',skillGraphMeasurements:{}}});
- vm.runInContext(app.match(/^function buildProgramSkillChart\([^\n]*\{[\s\S]*?^}/m)[0],ctx);
+ for (const name of ['skillChartInputs','skillChartFromInputs','buildProgramSkillChart']) vm.runInContext(app.match(new RegExp('^function '+name+'\\([^\\n]*\\{[\\s\\S]*?^}', 'm'))[0],ctx);
  const chart=ctx.buildProgramSkillChart(client.programs[0],db.sessions);
  const analyses=buildGraphAnalysis(chart.series,{phaseMarkers:programPhaseRecords(client,'p')}).analyses;
  assert.equal(chart.series[0].points.length,3);
