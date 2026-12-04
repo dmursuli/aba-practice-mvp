@@ -14261,9 +14261,9 @@ function renderGraphDomainTabs(groups, redraw) {
 }
 
 function drawSkillChartSet(sessions, container, chartAttribute, includeProgramInfo = false, context = null) {
-  const charts = (context?.programs || clientPrograms())
-    .map((program) => buildProgramSkillChart(program, sessions, context))
-    .filter((chart) => chart.series.length || chart.ambiguousCount);
+  const inputs = skillChartInputs(context?.programs || clientPrograms(), sessions, context);
+  const charts = Array.from(inputs.values(), skillChartFromInputs)
+    .filter(chart => chart.series.length || chart.ambiguousCount);
 
   if (!charts.length) {
     container.innerHTML = `
@@ -14281,23 +14281,36 @@ function drawSkillChartSet(sessions, container, chartAttribute, includeProgramIn
     return;
   }
 
-  container.innerHTML = charts.map((chart) => `
-    <article class="chart-panel">
+  function panelContents(chart) {
+    return `
       <h3>${chart.program.name}</h3>
       ${includeProgramInfo ? renderReportProgramInfo(chart.program) : ""}
       ${renderSkillMeasurementControl(chart)}
       <canvas data-${chartAttribute}="${chart.program.id}" width="760" height="320"></canvas>
       ${renderGraphLegendMarkup(chart.series, { showTrendLine: trendLineEnabled(graphTrendKey("skill", chart.program.id)) })}
       ${includeProgramInfo ? `<div data-report-program-analysis="${chart.program.id}"></div>` : ""}
-    </article>
-  `).join("");
+    `;
+  }
 
-  bindSkillMeasurementControls(container, () => drawSkillChartSet(sessions, container, chartAttribute, includeProgramInfo, context));
-  charts.forEach((chart) => {
+  container.innerHTML = charts.map(chart => `<article class="chart-panel">${panelContents(chart)}</article>`).join("");
+  charts.forEach((chart, index) => {
+    const panel = container.children[index];
+    const input = inputs.get(chart.program.id);
+    function redraw() {
+      const updated = skillChartFromInputs(input);
+      panel.innerHTML = panelContents(updated);
+      bindSkillMeasurementControls(panel, redraw);
+      drawChart(panel, updated);
+    }
+    bindSkillMeasurementControls(panel, redraw);
+    drawChart(panel, chart);
+  });
+
+  function drawChart(panel, chart) {
     const graphKey = graphTrendKey("skill", chart.program.id);
     const phaseConfig = context ? snapshotPhaseConfig(context, graphKey) : graphPhaseConfig(graphKey, chart.series, masteryMarkersForProgram(chart.program.id));
     const chartSettings = skillChartSettings(chart);
-    drawLineChart(container.querySelector(`[data-${chartAttribute}="${chart.program.id}"]`), chart.series, {
+    drawLineChart(panel.querySelector("canvas"), chart.series, {
       ...chartSettings,
       phaseMarkers: phaseConfig.phaseMarkers,
       treatmentPhaseLine: phaseConfig.treatmentPhaseLine,
@@ -14305,7 +14318,7 @@ function drawSkillChartSet(sessions, container, chartAttribute, includeProgramIn
       showTrendLine: trendLineEnabled(graphKey)
     });
     if (includeProgramInfo) {
-      const analysisMount = container.querySelector(`[data-report-program-analysis="${chart.program.id}"]`);
+      const analysisMount = panel.querySelector("[data-report-program-analysis]");
       if (analysisMount) {
         if (chartSettings.mode !== "percent_correct") {
           analysisMount.innerHTML = '<p class="muted">Frequency observations are shown as raw counts.</p>';
@@ -14322,7 +14335,7 @@ function drawSkillChartSet(sessions, container, chartAttribute, includeProgramIn
         `;
       }
     }
-  });
+  }
 }
 
 function behaviorChartSeries(sessions, behaviors = clientBehaviors()) {
