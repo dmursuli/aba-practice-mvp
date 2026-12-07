@@ -540,9 +540,10 @@ export async function deleteSessionBehaviorData(sessionId, behaviorId) {
   return parseResponse(response);
 }
 
-export async function deleteSessionParentGoalData(sessionId, goalName, targetName) {
+export async function deleteSessionParentGoalData(sessionId, goalName, targetName, observationKey) {
+  const query = observationKey ? `?observationKey=${encodeURIComponent(observationKey)}` : "";
   const response = await fetch(
-    `/api/sessions/${sessionId}/parent-goals/${encodeURIComponent(goalName)}/${encodeURIComponent(targetName)}`,
+    `/api/sessions/${sessionId}/parent-goals/${encodeURIComponent(goalName)}/${encodeURIComponent(targetName)}${query}`,
     { method: "DELETE" }
   );
   return parseResponse(response);
@@ -613,5 +614,11 @@ export async function discardSessionDraft(draftId, expectedRevision) {
 export async function recordProgramClinicalAction(clientId, programId, payload) {
   return parseResponse(await fetch(`/api/clients/${encodeURIComponent(clientId)}/programs/${encodeURIComponent(programId)}/clinical-phase`, {
     method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify(payload)
+  }));
+}
+
+export async function recordParentPhaseDecision(clientId, payload) {
+  return parseResponse(await fetch(`/api/clients/${encodeURIComponent(clientId)}/graph-phase-lines`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
   }));
 }

@@ -1,4 +1,4 @@
-import { applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
+import { appendParentPhaseDecision, applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
 import { sanitizeClinicalSnapshot } from "./public/report-snapshot.js";
 import { graphPhaseStoreSource, hasMeaningfulFunderReportDraft } from "./public/report-utils.js";
 import { createServer } from "node:http";
@@ -42,6 +42,7 @@ import {
   duplicateTargetIdsFromPrograms,
   normalizeSkillDataCollectionType,
   removeBehaviorPointFromSession,
+  parentObservationKey,
   removeParentGoalPointFromSession,
   removeTargetPointFromSession
 } from "./public/session-utils.js";
@@ -129,8 +130,27 @@ async function readDb() {
   return JSON.parse(raw);
 }
 
+// Whole-document writers must detect caregiver history changed since their read.
+// Keep the comparison private to the request's in-memory database object.
+const parentHistoryAtRead = new WeakMap();
+function parentHistory(db) {
+  const histories = new Map();
+  function add(row, collection) {
+    if (!histories.has(row.clientId)) histories.set(row.clientId, { sessions: [], batches: [] });
+    histories.get(row.clientId)[collection].push(row);
+  }
+  for (const session of db.sessions || []) {
+    if (session.serviceType === "parent-training") add(session, "sessions");
+  }
+  for (const batch of db.historicalImportBatches || []) {
+    if (batch.dataType === "caregiver_training") add(batch, "batches");
+  }
+  return new Map(Array.from(histories, ([id, history]) => [id, JSON.stringify(history)]));
+}
+
 async function readDbWithUsers() {
   const db = await readDb();
+  parentHistoryAtRead.set(db, parentHistory(db));
   let changed = ensureDefaultUsers(db);
   if (ensureAgencyScoping(db)) changed = true;
   if (ensureClientUserAssignments(db)) changed = true;
@@ -142,17 +162,64 @@ async function readDbWithUsers() {
 
 async function readSchedulingDb() {
   const db = await readDb();
+  parentHistoryAtRead.set(db, parentHistory(db));
   if (ensureSchedulingState(db)) await writeDb(db);
   return db;
 }
 
-async function writeDb(db) {
+async function replaceDb(db) {
   if (dataStore === "postgres") {
     const [{ Pool }, store] = await Promise.all([import("pg"), import("./lib/postgres-store.mjs")]);
     await store.writeDbToPostgres(postgresConfig(Pool), db);
     return;
   }
   await writeJsonStateAtomically(dbPath, db);
+}
+
+// Legacy endpoints save whole documents. They do not own clinician-managed parent
+// phases. Retain those graphs and their audit events under the same lock as phase POSTs.
+async function writeDb(db, deletedClientId = "") {
+  await mutateSchedulingDb(current => {
+    const base = parentHistoryAtRead.get(db);
+    const refresh = new Set();
+    if (base) {
+      const liveHistory = parentHistory(current);
+      let pending;
+      for (const id of new Set([...base.keys(), ...liveHistory.keys()])) {
+        if (id === deletedClientId || base.get(id) === liveHistory.get(id)) continue;
+        pending ??= parentHistory(db);
+        if (pending.get(id) !== base.get(id)) {
+          throw Object.assign(new Error("Caregiver history changed during this save. Reload and review before retrying."), { status: 409 });
+        }
+        refresh.add(id);
+      }
+      if (refresh.size) {
+        const isSession = row => refresh.has(row.clientId) && row.serviceType === "parent-training";
+        const isBatch = row => refresh.has(row.clientId) && row.dataType === "caregiver_training";
+        db.sessions = [...(current.sessions || []).filter(isSession), ...(db.sessions || []).filter(row => !isSession(row))];
+        db.historicalImportBatches = [...(current.historicalImportBatches || []).filter(isBatch), ...(db.historicalImportBatches || []).filter(row => !isBatch(row))];
+      }
+    }
+    const clients = new Map((db.clients || []).map(client => [client.id, client]));
+    for (const live of current.clients || []) {
+      if (live.id === deletedClientId) continue;
+      const managed = Object.entries(live.profile?.graphPhaseLines || {}).filter(([key, lines]) =>
+        key.startsWith("parent:") && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
+      if (!managed.length) continue;
+      const client = clients.get(live.id);
+      if (!client) throw Object.assign(new Error("Client history changed. Reload before saving."), { status: 409 });
+      client.profile = { ...client.profile, graphPhaseLines: {
+        ...graphPhaseStoreSource(client.profile), ...Object.fromEntries(managed)
+      } };
+    }
+    const auditIds = new Set((db.auditLog || []).map(entry => entry.id));
+    const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || refresh.has(entry.clientId))
+      && entry.clientId !== deletedClientId && !auditIds.has(entry.id));
+    if (concurrent.length) db.auditLog = [...concurrent, ...(db.auditLog || [])]
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 5000);
+    return db;
+  });
+  parentHistoryAtRead.set(db, parentHistory(db));
 }
 
 async function mutateSchedulingDb(mutator) {
@@ -427,7 +494,7 @@ function findHistoricalImportDuplicateEntry(session, row) {
   const goal = (session.parentGoals || []).find((item) => (
     String(item.goalName || "").trim().toLowerCase() === String(row.goalName || "").trim().toLowerCase()
     && String(item.targetName || "").trim().toLowerCase() === String(row.targetName || "").trim().toLowerCase()
-    && String(item.historicalImportMeasurementType || "") === measurementType
+    && String(item.historicalImportMeasurementType || "fidelity") === measurementType
   ));
   return goal ? { kind: "caregiver_training", goal } : null;
 }
@@ -441,7 +508,7 @@ function cloneImportEntrySnapshot(entry, kind, programId = "") {
   };
 }
 
-function restoreHistoricalImportEntry(session, snapshot) {
+function restoreHistoricalImportEntry(session, snapshot, batchId, client) {
   if (!session || !snapshot?.entry) return;
   if (snapshot.kind === "skill") {
     const program = (session.programs || []).find((item) => item.programId === snapshot.programId);
@@ -454,11 +521,33 @@ function restoreHistoricalImportEntry(session, snapshot) {
     if (index >= 0) session.behaviors[index] = structuredClone(snapshot.entry);
     return;
   }
-  const index = (session.parentGoals || []).findIndex((item) => (
-    String(item.goalName || "").trim().toLowerCase() === String(snapshot.entry.goalName || "").trim().toLowerCase()
-    && String(item.targetName || "").trim().toLowerCase() === String(snapshot.entry.targetName || "").trim().toLowerCase()
-  ));
-  if (index >= 0) session.parentGoals[index] = structuredClone(snapshot.entry);
+  const key = parentObservationKey(session, snapshot.entry);
+  const goals = session.parentGoals || [];
+  let matches = goals.filter(goal => parentObservationKey(session, goal) === key);
+  const restored = structuredClone(snapshot.entry);
+  if (!matches.length) {
+    // Old correction batches predate observationId. Their undo snapshot and the
+    // current row must agree on session, batch, goal, target and measurement.
+    matches = goals.filter(goal => goal.observationId === undefined && goal.historicalImportBatchId === batchId
+      && goal.goalName === restored.goalName && goal.targetName === restored.targetName
+      && (goal.historicalImportMeasurementType || "fidelity") === (restored.historicalImportMeasurementType || "fidelity"));
+    if (matches.length === 1) {
+      const current = matches[0];
+      const currentKey = parentObservationKey(session, current);
+      const references = [
+        ...Object.values(graphPhaseStoreSource(client.profile)).flat(),
+        ...Object.values(client.profile?.funderReport?.clinicalSnapshot?.phases || {}).flatMap(config => config.phaseMarkers || [])
+      ].map(record => record?.baselineObservationKey);
+      if (references.includes(currentKey)) {
+        if (references.includes(key)) throw Object.assign(new Error("Two saved decisions reference different import revisions. Review them before rolling back."), { status: 409 });
+        restored.observationId = current.historicalImportRowId || current.id || "";
+      }
+    }
+  }
+  if (matches.length !== 1 || matches[0].historicalImportBatchId !== batchId) {
+    throw Object.assign(new Error("The corrected caregiver observation has changed. Review its import history before rolling back."), { status: 409 });
+  }
+  goals[goals.indexOf(matches[0])] = restored;
 }
 
 function applyHistoricalImportRowToSession(session, row, metadata) {
@@ -536,6 +625,9 @@ function updateHistoricalImportEntry(existing, row, metadata) {
     return;
   }
   Object.assign(existing.goal, {
+    // Import row IDs track revisions. Keep the observation identity used by an
+    // existing phase decision, including the legacy session/name-only key.
+    observationId: existing.goal.observationId ?? (existing.goal.historicalImportRowId || existing.goal.id || ""),
     opportunities: Number(row.opportunities || row.denominator || 0),
     independent: Number(row.independent || 0),
     prompted: Number(row.prompted || 0),
@@ -2415,7 +2507,7 @@ export function createAppServer() {
           sourceExportedAt: payload.exportedAt || ""
         }
       });
-      await writeDb(restoredDb);
+      await replaceDb(restoredDb);
       sendJson(res, 200, redactDb(restoredDb, user));
       return;
     }
@@ -2703,7 +2795,7 @@ export function createAppServer() {
           documentsDeleted: (client.profile?.documents || []).length
         }
       });
-      await writeDb(db);
+      await writeDb(db, client.id);
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -2713,58 +2805,67 @@ export function createAppServer() {
       const db = await readDbWithUsers();
       if (!requireRole(req, res, db, ["admin", "bcba"])) return;
       const payload = await readBody(req);
-      const actor = currentUser(req, db);
-      const client = db.clients.find((item) => item.id === profileMatch[1]);
-      if (!client) {
-        sendJson(res, 404, { errors: ["Client not found."] });
-        return;
-      }
-      if (!canAccessClient(actor, client, db)) {
-        sendJson(res, 403, { errors: ["You cannot access this client."] });
-        return;
-      }
-      const name = String(payload.name || "").trim();
-      if (!name) {
+      if (!String(payload.name || "").trim()) {
         sendJson(res, 400, { errors: ["Client name is required."] });
         return;
       }
-      const before = clientProfileAuditSnapshot(client);
-      const previousReport = client.profile?.funderReport || {};
-      const previousSnapshot = previousReport.clinicalSnapshot;
-      let snapshotEvent = null;
-      if (payload.funderReport) {
-        const action = payload.funderReport.clinicalSnapshotAction;
-        const capture = action === "capture" && !hasMeaningfulFunderReportDraft(previousReport);
-        if (capture || action === "refresh") {
-          const snapshot = sanitizeClinicalSnapshot(payload.funderReport.clinicalSnapshot);
-          if (!snapshot || snapshot.clientId !== client.id) {
-            sendJson(res, 400, { errors: ["A valid clinical snapshot for this client is required."] });
-            return;
+      try {
+        const updated = await mutateSchedulingDb(current => {
+          const actor = currentUser(req, current);
+          const client = current.clients.find(item => item.id === profileMatch[1]);
+          if (!client) throw Object.assign(new Error("Client not found."), { status: 404 });
+          if (!["admin", "bcba"].includes(actor?.role) || !canAccessClient(actor, client, current)) {
+            throw Object.assign(new Error("You cannot access this client."), { status: 403 });
           }
-          snapshot.capturedAt = new Date().toISOString();
-          snapshot.capturedBy = actor.id;
-          snapshot.clientId = client.id;
-          payload.funderReport.clinicalSnapshot = snapshot;
-          snapshotEvent = { action: capture ? "capture" : "refresh", capturedAt: snapshot.capturedAt, capturedBy: actor.id, version: snapshot.version };
-        } else {
-          // Ordinary profile/report saves cannot replace or backfill clinical context.
-          payload.funderReport.clinicalSnapshot = previousSnapshot;
-        }
+          const before = clientProfileAuditSnapshot(client);
+          const previousReport = client.profile?.funderReport || {};
+          const previousSnapshot = previousReport.clinicalSnapshot;
+          let snapshotEvent = null;
+          if (payload.funderReport) {
+            const action = payload.funderReport.clinicalSnapshotAction;
+            const capture = action === "capture" && !hasMeaningfulFunderReportDraft(previousReport);
+            if (capture || action === "refresh") {
+              const snapshot = sanitizeClinicalSnapshot(payload.funderReport.clinicalSnapshot);
+              if (!snapshot || snapshot.clientId !== client.id) {
+                throw Object.assign(new Error("A valid clinical snapshot for this client is required."), { status: 400 });
+              }
+              snapshot.capturedAt = new Date().toISOString();
+              snapshot.capturedBy = actor.id;
+              snapshot.clientId = client.id;
+              payload.funderReport.clinicalSnapshot = snapshot;
+              snapshotEvent = { action: capture ? "capture" : "refresh", capturedAt: snapshot.capturedAt, capturedBy: actor.id, version: snapshot.version };
+            } else {
+              // Ordinary profile/report saves cannot replace or backfill clinical context.
+              payload.funderReport.clinicalSnapshot = previousSnapshot;
+            }
+          }
+          // A form may still hold the profile from before a BCBA saved a phase.
+          // Retain authoritative Parent Training histories, including their annotations.
+          const phaseStore = graphPhaseStoreSource(client.profile);
+          const managed = Object.entries(phaseStore).filter(([key, lines]) => key.startsWith("parent:")
+            && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
+          updateClientRecord(client, payload, actor);
+          if (managed.length) {
+            client.profile.graphPhaseLines = { ...phaseStore, ...client.profile.graphPhaseLines, ...Object.fromEntries(managed) };
+          }
+          if (!payload.funderReport && Object.keys(previousReport).length) client.profile.funderReport = previousReport;
+          const after = clientProfileAuditSnapshot(client);
+          logAudit(current, req, actor, "client-profile-updated", {
+            clientId: client.id,
+            details: {
+              before,
+              after,
+              changes: diffObjects(before, after),
+              ...(snapshotEvent ? { reportClinicalSnapshot: snapshotEvent } : {})
+            }
+          });
+          return current;
+        });
+        sendJson(res, 200, updated.clients.find(item => item.id === profileMatch[1]));
+      } catch (error) {
+        if (!error.status) throw error;
+        sendJson(res, error.status, { errors: [error.message] });
       }
-      updateClientRecord(client, payload, actor);
-      if (!payload.funderReport && Object.keys(previousReport).length) client.profile.funderReport = previousReport;
-      const after = clientProfileAuditSnapshot(client);
-      logAudit(db, req, actor, "client-profile-updated", {
-        clientId: client.id,
-        details: {
-          before,
-          after,
-          changes: diffObjects(before, after),
-          ...(snapshotEvent ? { reportClinicalSnapshot: snapshotEvent } : {})
-        }
-      });
-      await writeDb(db);
-      sendJson(res, 200, client);
       return;
     }
 
@@ -2948,7 +3049,7 @@ export function createAppServer() {
     }
 
     const graphPhaseLineMatch = url.pathname.match(/^\/api\/clients\/([^/]+)\/graph-phase-lines$/);
-    if (req.method === "PUT" && graphPhaseLineMatch) {
+    if (["PUT", "POST"].includes(req.method) && graphPhaseLineMatch) {
       const db = await readDb();
       if (!requireRole(req, res, db, ["admin", "bcba"])) return;
       const payload = await readBody(req);
@@ -2964,6 +3065,14 @@ export function createAppServer() {
           if (!client) throw Object.assign(new Error("Client not found."), { status: 404 });
           if (!["admin", "bcba"].includes(actor?.role) || !canAccessClient(actor, client, current)) {
             throw Object.assign(new Error("You cannot access this client."), { status: 403 });
+          }
+          if (req.method === "POST") {
+            appendParentPhaseDecision(client, current.sessions, payload, actor);
+            client.updatedAt = new Date().toISOString();
+            logAudit(current, req, actor, "parent-training-phase-changed", {
+              clientId: client.id, details: { graphKey: key, action: payload.action, date: payload.date }
+            });
+            return current;
           }
           const incoming = sanitizeGraphPhaseLines(payload.graphPhaseLines);
           let next = incoming;
@@ -3136,61 +3245,62 @@ export function createAppServer() {
     }
 
     if (req.method === "PUT" && planMatch) {
-      const db = await readDbWithUsers();
+      const db = await readDb();
       if (!requireRole(req, res, db, ["admin", "bcba"])) return;
       const payload = await readBody(req);
-      const actor = currentUser(req, db);
-      const client = db.clients.find((item) => item.id === planMatch[1]);
-      if (!client) {
-        sendJson(res, 404, { errors: ["Client not found."] });
-        return;
-      }
-      if (!canAccessClient(actor, client, db)) {
-        sendJson(res, 403, { errors: ["You cannot access this client."] });
-        return;
-      }
-      const before = treatmentPlanAuditSnapshot(client);
-      client.domains = sanitizeDomains(payload.domains || client.domains || []);
-      const previousProgramIds = new Set((client.programs || []).map(program => program.id));
-      client.programs = sanitizePrograms(payload.programs || client.programs || []);
-      const creationContext = [...(payload.planChangeLog || [])].reverse().find(change => change.type === "program-added" && !previousProgramIds.has(change.programId) && client.programs.some(program => program.id === change.programId)) || {};
-      initializeNewProgramPhases(client, previousProgramIds, {
-        sessionId: creationContext.sessionId || "",
-        sessionDate: /^\d{4}-\d{2}-\d{2}$/.test(creationContext.sessionDate || creationContext.date || "") ? (creationContext.sessionDate || creationContext.date) : new Date().toISOString().slice(0,10)
-      });
-      client.behaviors = sanitizeBehaviors(payload.behaviors || client.behaviors || []);
-      client.rbtPerformanceAreas = sanitizeRbtPerformanceAreas(payload.rbtPerformanceAreas || client.rbtPerformanceAreas || []);
-      client.planChangeLog = sanitizePlanChangeLog(payload.planChangeLog || client.planChangeLog || []);
-      const note97151History = sanitizeNoteHistoryEntries(payload.note97151History ?? client.note97151History ?? [], "97151");
-      const note97155History = sanitizeNoteHistoryEntries(payload.note97155History ?? client.note97155History ?? [], "97155");
-      const rawNote97151 = String(payload.note97151 ?? client.note97151 ?? "").trim();
-      const rawNote97155 = String(payload.note97155 ?? client.note97155 ?? "").trim();
-      if (rawNote97151 && !note97151History.length) {
-        note97151History.unshift(createNoteHistoryEntry("97151", rawNote97151, {
-          date: client.profile?.assessment?.date || client.planUpdatedAt || client.updatedAt || client.createdAt
-        }));
-      }
-      if (rawNote97155 && !note97155History.length) {
-        note97155History.unshift(createNoteHistoryEntry("97155", rawNote97155, {
-          date: client.planUpdatedAt || client.updatedAt || client.createdAt
-        }));
-      }
-      client.note97151History = note97151History;
-      client.note97155History = note97155History;
-      client.note97151 = note97151History[0]?.note || rawNote97151;
-      client.note97155 = note97155History[0]?.note || rawNote97155;
-      client.planUpdatedAt = new Date().toISOString();
-      const after = treatmentPlanAuditSnapshot(client);
-      logAudit(db, req, actor, "treatment-plan-updated", {
-        clientId: client.id,
-        details: {
-          before: before.summary,
-          after: after.summary,
-          changes: treatmentPlanChanges(before, after)
+      const updated = await mutateSchedulingDb(current => {
+        const actor = currentUser(req, current);
+        const client = current.clients.find(item => item.id === planMatch[1]);
+        if (!client) throw Object.assign(new Error("Client not found."), { status: 404 });
+        if (!["admin", "bcba"].includes(actor?.role) || !canAccessClient(actor, client, current)) {
+          throw Object.assign(new Error("You cannot access this client."), { status: 403 });
         }
+        const before = treatmentPlanAuditSnapshot(client);
+        client.domains = sanitizeDomains(payload.domains || client.domains || []);
+        const previousProgramIds = new Set((client.programs || []).map(program => program.id));
+        client.programs = sanitizePrograms(payload.programs || client.programs || []);
+        const creationContext = [...(payload.planChangeLog || [])].reverse().find(change => change.type === "program-added" && !previousProgramIds.has(change.programId) && client.programs.some(program => program.id === change.programId)) || {};
+        initializeNewProgramPhases(client, previousProgramIds, {
+          sessionId: creationContext.sessionId || "",
+          sessionDate: /^\d{4}-\d{2}-\d{2}$/.test(creationContext.sessionDate || creationContext.date || "") ? (creationContext.sessionDate || creationContext.date) : new Date().toISOString().slice(0,10)
+        });
+        client.behaviors = sanitizeBehaviors(payload.behaviors || client.behaviors || []);
+        client.rbtPerformanceAreas = sanitizeRbtPerformanceAreas(payload.rbtPerformanceAreas || client.rbtPerformanceAreas || []);
+        // Clinical actions and plan edits both append to this history.
+        const existingLog = client.planChangeLog || [];
+        const savedIds = new Set(existingLog.map(entry => entry.id));
+        client.planChangeLog = [...existingLog, ...sanitizePlanChangeLog((payload.planChangeLog || []).filter(entry => !savedIds.has(entry.id)))];
+        const note97151History = sanitizeNoteHistoryEntries(payload.note97151History ?? client.note97151History ?? [], "97151");
+        const note97155History = sanitizeNoteHistoryEntries(payload.note97155History ?? client.note97155History ?? [], "97155");
+        const rawNote97151 = String(payload.note97151 ?? client.note97151 ?? "").trim();
+        const rawNote97155 = String(payload.note97155 ?? client.note97155 ?? "").trim();
+        if (rawNote97151 && !note97151History.length) {
+          note97151History.unshift(createNoteHistoryEntry("97151", rawNote97151, {
+            date: client.profile?.assessment?.date || client.planUpdatedAt || client.updatedAt || client.createdAt
+          }));
+        }
+        if (rawNote97155 && !note97155History.length) {
+          note97155History.unshift(createNoteHistoryEntry("97155", rawNote97155, {
+            date: client.planUpdatedAt || client.updatedAt || client.createdAt
+          }));
+        }
+        client.note97151History = note97151History;
+        client.note97155History = note97155History;
+        client.note97151 = note97151History[0]?.note || rawNote97151;
+        client.note97155 = note97155History[0]?.note || rawNote97155;
+        client.planUpdatedAt = new Date().toISOString();
+        const after = treatmentPlanAuditSnapshot(client);
+        logAudit(current, req, actor, "treatment-plan-updated", {
+          clientId: client.id,
+          details: {
+            before: before.summary,
+            after: after.summary,
+            changes: treatmentPlanChanges(before, after)
+          }
+        });
+        return current;
       });
-      await writeDb(db);
-      sendJson(res, 200, client);
+      sendJson(res, 200, updated.clients.find(item => item.id === planMatch[1]));
       return;
     }
 
@@ -3411,11 +3521,16 @@ export function createAppServer() {
         return;
       }
       const createdSessionIds = new Set(batch.createdSessionIds || []);
+      if ((db.sessions || []).some(session => createdSessionIds.has(session.id)
+        && (session.parentGoals || []).some(goal => goal.historicalImportBatchId && goal.historicalImportBatchId !== batch.id))) {
+        sendJson(res, 409, { errors: ["A later import corrected a caregiver observation in this batch. Review and undo the later correction first."] });
+        return;
+      }
       db.sessions = (db.sessions || []).filter((session) => !createdSessionIds.has(session.id));
       (batch.updatedEntries || []).slice().reverse().forEach((entry) => {
         const session = db.sessions.find((item) => item.id === entry.sessionId);
         if (!session) return;
-        restoreHistoricalImportEntry(session, entry.snapshot);
+        restoreHistoricalImportEntry(session, entry.snapshot, batch.id, client);
         session.updatedAt = entry.previousUpdatedAt || new Date().toISOString();
       });
       batch.status = "rolled_back";
@@ -3542,7 +3657,11 @@ export function createAppServer() {
       const [, sessionId, encodedGoalName, encodedTargetName] = parentGoalPointMatch;
       const goalName = decodeURIComponent(encodedGoalName);
       const targetName = decodeURIComponent(encodedTargetName);
-      const result = removeParentGoalPointFromSession(session, goalName, targetName);
+      const result = removeParentGoalPointFromSession(session, goalName, targetName, url.searchParams.get("observationKey"));
+      if (result.ambiguous) {
+        sendJson(res, 409, { errors: ["Multiple caregiver observations match. Select a uniquely identified observation."] });
+        return;
+      }
       if (!result.removed) {
         sendJson(res, 404, { errors: ["Caregiver-training data point not found."] });
         return;
@@ -3682,6 +3801,10 @@ export function createAppServer() {
 
     await serveStatic(req, res);
   } catch (error) {
+    if ([403, 404, 409].includes(error.status)) {
+      sendJson(res, error.status, { errors: [error.message] });
+      return;
+    }
     if (isDatabaseTlsError(error)) {
       console.error("Database TLS configuration error", { code: error?.code || null });
       sendJson(res, 503, {
@@ -6462,6 +6585,8 @@ function sanitizeGraphPhaseLines(source) {
         return entries;
       }
       entries.push({
+        ...(key.startsWith("parent:") && typeof line?.parentGoalName === "string" && line.parentGoalName ? { parentGoalName: line.parentGoalName } : {}),
+        ...(key.startsWith("parent:") && line?.baselineObservationKey ? { baselineObservationKey: text(line.baselineObservationKey) } : {}),
         ...(line?.historicalDecision === true ? {historicalDecision:true,baselineBefore:line.baselineBefore === true,clinicalPhase:line.clinicalPhase === "baseline" ? "baseline" : "intervention",...(line.initial === true ? {initial:true} : {}),...(line.position === "after-date" ? {position:"after-date"} : {}),decidedBy:text(line.decidedBy),decidedAt:text(line.decidedAt),sessionId:text(line.sessionId)} : {}),
         ...(line?.effectiveAt ? {effectiveAt:text(line.effectiveAt),clinicalPhase:text(line.clinicalPhase),sessionId:text(line.sessionId),initial:Boolean(line.initial)} : {}),
         id: text(line?.id) || (phaseType === "treatment" ? `${key}:treatment` : `${key}:${date}:${label.toLowerCase()}`),

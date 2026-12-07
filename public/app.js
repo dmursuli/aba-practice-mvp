@@ -1,6 +1,7 @@
+import { buildParentTrainingChartModels, firstParentObservations } from "./parent-training-graphs.js";
 import { authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
 import { sanitizeClinicalSnapshot, snapshotPhaseConfig, reportSnapshotDisclosure } from "./report-snapshot.js";
-import { recordProgramClinicalAction, discardSessionDraft, assignClientProvider, cancelAppointment, completeSessionDraft, createAppointment, createProviderAvailability, createProviderZones, createRecurringSeries, createAuditEvent, createClient, createClientServiceLocation, createRbtFidelityObservation, createSession, createSessionDraft, createUser, deactivateClientServiceLocation, deactivateProviderAvailability, deactivateProviderZones, deleteClient, deleteClientDocument, deleteSession, deleteSessionBehaviorData, deleteSessionParentGoalData, deleteSessionTargetData, findSchedulingProviderMatches, getAppointment, getAppointmentOptions, getAppointments, getAuditLog, getClientAssignments, getClientSessions, getClientTargetReviews, getCurrentUser, getData, getHistoricalImportBatches, getHistoricalImportDuplicateMetadata, getPracticeBackup, getProviderAvailability, getProviderAvailabilityProfiles, getProviderZoneProfiles, getProviderZones, getRbtFidelityHistory, getRecoverableDrafts, getSchedulingCapacity, getSessionDraft, getUsers, getVisibleSessions, importHistoricalData, listSessionDrafts, login, logout, preserveDrafts, removeClientProvider, resendSignInCode, restorePracticeBackup, rollbackHistoricalImport, setPrimaryClientServiceLocation, setupVerificationEmail, touchSession, updateAppointment, updateProviderAvailability, updateProviderZones, updateRecurringEntireSeriesFuture, updateRecurringThisAndFuture, updateClientGraphPhaseLines, updateClientPlan, updateClientProfile, updateClientServiceLocation, updateClientWorkflow, updateNote, updateSessionDraft, updateUser, uploadClientDocument, verifySignInCode } from "./api.js";
+import { recordParentPhaseDecision, recordProgramClinicalAction, discardSessionDraft, assignClientProvider, cancelAppointment, completeSessionDraft, createAppointment, createProviderAvailability, createProviderZones, createRecurringSeries, createAuditEvent, createClient, createClientServiceLocation, createRbtFidelityObservation, createSession, createSessionDraft, createUser, deactivateClientServiceLocation, deactivateProviderAvailability, deactivateProviderZones, deleteClient, deleteClientDocument, deleteSession, deleteSessionBehaviorData, deleteSessionParentGoalData, deleteSessionTargetData, findSchedulingProviderMatches, getAppointment, getAppointmentOptions, getAppointments, getAuditLog, getClientAssignments, getClientSessions, getClientTargetReviews, getCurrentUser, getData, getHistoricalImportBatches, getHistoricalImportDuplicateMetadata, getPracticeBackup, getProviderAvailability, getProviderAvailabilityProfiles, getProviderZoneProfiles, getProviderZones, getRbtFidelityHistory, getRecoverableDrafts, getSchedulingCapacity, getSessionDraft, getUsers, getVisibleSessions, importHistoricalData, listSessionDrafts, login, logout, preserveDrafts, removeClientProvider, resendSignInCode, restorePracticeBackup, rollbackHistoricalImport, setPrimaryClientServiceLocation, setupVerificationEmail, touchSession, updateAppointment, updateProviderAvailability, updateProviderZones, updateRecurringEntireSeriesFuture, updateRecurringThisAndFuture, updateClientGraphPhaseLines, updateClientPlan, updateClientProfile, updateClientServiceLocation, updateClientWorkflow, updateNote, updateSessionDraft, updateUser, uploadClientDocument, verifySignInCode } from "./api.js";
 import { clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
 import { graphScopeVisibility } from "./graph-ui.js";
 import { graphNumericValue } from "./graph-values.js";
@@ -304,6 +305,7 @@ const parentClientSelect = document.querySelector("#parent-client-select");
 const intakeClientSelect = document.querySelector("#intake-client-select");
 const programList = document.querySelector("#program-list");
 const targetStatusTabs = document.querySelector("#target-status-tabs");
+const parentPhasePanel = document.querySelector("#parent-phase-panel");
 const parentGoalList = document.querySelector("#parent-goal-list");
 const parentGoalTabs = document.querySelector("#parent-goal-tabs");
 const parentGoalEmpty = document.querySelector("#parent-goal-empty");
@@ -1095,6 +1097,7 @@ async function ensureSessionDataForView(view = currentView(), { force = false, c
   }
   if (viewNeedsClientSessions(view)) {
     await ensureClientSessionsLoaded(clientId, { force });
+    if (view === "parent") renderParentPhaseControls();
   }
 }
 
@@ -1313,6 +1316,9 @@ function bindEvents() {
   intakeForm.addEventListener("submit", handleIntakeSubmit);
   workflowBoard?.addEventListener("change", handleWorkflowBoardChange);
   workflowBoard?.addEventListener("focusout", handleWorkflowBoardBlur);
+  parentPhasePanel.addEventListener("toggle", renderParentPhaseControls);
+  parentPhasePanel.querySelector("[data-parent-phase-goal]").addEventListener("change", renderParentPhaseControls);
+  parentPhasePanel.addEventListener("click", handleParentPhaseDecision);
   parentTrainingForm.addEventListener("input", (event) => {
     const row = event.target.closest(".parent-goal-row");
     if (row) updateParentGoalScore(row);
@@ -8554,7 +8560,97 @@ function renderBillingExport() {
   `;
 }
 
+function renderParentPhaseControls() {
+  if (!parentPhasePanel.open || currentView() !== "parent") return;
+  const goalSelect = parentPhasePanel.querySelector("[data-parent-phase-goal]");
+  const controls = parentPhasePanel.querySelector("[data-parent-phase-controls]");
+  const clientId = currentClient()?.id;
+  const selected = parentPhasePanel.dataset.clientId === clientId ? goalSelect.value : "";
+  parentPhasePanel.dataset.clientId = clientId || "";
+  parentPhasePanel.querySelector("[data-parent-phase-message]").textContent = "";
+  goalSelect.replaceChildren();
+  controls.replaceChildren();
+  if (!clientId || state.sessionsLoading || !hasFullClientSessions(clientId)) {
+    controls.textContent = state.sessionsLoadError || "Full client history is required to review phases.";
+    return;
+  }
+  const charts = buildParentTrainingChartModels(currentSessions());
+  const goals = new Map(currentParentTrainingGoals().filter(goal => goal.goalName)
+    .map(goal => [parentTrainingGoalKey({ goalName: goal.goalName }), goal.goalName]));
+  for (const chart of charts) goals.set(chart.goalKey, chart.goalName);
+  for (const [key, name] of goals) goalSelect.add(new Option(name, key));
+  if (goals.has(selected)) goalSelect.value = selected;
+  if (!goalSelect.value) {
+    controls.textContent = "No saved parent training goals.";
+    return;
+  }
+  const selectedName = goals.get(goalSelect.value);
+  const records = storedPhaseLinesForGraph(graphTrendKey("parent", goalSelect.value))
+    .filter(record => clinicalPhaseOf(record) && (!record.parentGoalName || record.parentGoalName === selectedName));
+  controls.innerHTML = records.length ? `<ul>${records.map(record => `<li>${escapeHtml(record.label)} · ${escapeHtml(formatGraphDate(record.date))}</li>`).join("")}</ul>`
+    : "<p>Clinical phase not established.</p>";
+  if (!canEditClinical()) return;
+  const chart = charts.find(item => item.goalName === selectedName);
+  if (records.some(record => record.baselineObservationKey && !chart?.series.some(item =>
+    item.points.some(point => point.parentObservationKey === record.baselineObservationKey && point.x === record.date)))) {
+    controls.insertAdjacentHTML("beforeend", "<p>The saved Baseline observation is missing or ambiguous. Review the original decision and observation history.</p>");
+  }
+  const candidates = chart && !records.some(record => record.baselineObservationKey) ? firstParentObservations(chart) : [];
+  const first = candidates.filter(point => !programPhaseAt(records, point));
+  if (first.length) {
+    controls.insertAdjacentHTML("beforeend", `<label>First recorded observation
+      <select data-first-observation data-date="${escapeHtml(first[0].x)}">
+        ${candidates.length > 1 ? '<option value="">Identify the first observation on this date</option>' : ""}
+        ${first.map(point => `<option value="${escapeHtml(point.parentObservationKey)}" ${point.sessionId && point.parentObservationKey ? "" : "disabled"}>${escapeHtml([point.x, point.recordedAt || point.startTime, point.targetName, point.y + "%", point.provider, point.sessionId].filter(Boolean).join(" · "))}</option>`).join("")}
+      </select></label>
+      <button type="button" data-parent-phase-action="first-baseline" ${first.some(point => point.sessionId && point.parentObservationKey) ? "" : "disabled"}>Save Baseline for selected observation</button>
+      <p class="muted">This decision applies only to the selected observation.${first.some(point => !point.sessionId || !point.parentObservationKey) ? " Rows without a unique observation reference cannot be selected." : ""}</p>`);
+  }
+  if (records.some(record => clinicalPhaseOf(record) !== "baseline")) return;
+  controls.insertAdjacentHTML("beforeend", `<label>Phase start date <input type="date" data-parent-phase-date value="${dateInputValue()}"></label>
+    <p class="muted">A date boundary applies to all targets for this goal from the selected day onward.</p>
+    ${records.length ? "" : '<button type="button" data-parent-phase-action="start-baseline">Start Baseline on date</button>'}
+    <button type="button" data-parent-phase-action="start-treatment">Start Treatment on date</button>`);
+}
+
+async function handleParentPhaseDecision(event) {
+  const button = event.target.closest("[data-parent-phase-action]");
+  if (!button || button.disabled || !canEditClinical()) return;
+  const clientId = currentClient()?.id;
+  if (!clientId || clientId !== parentPhasePanel.dataset.clientId || !hasFullClientSessions(clientId)) return;
+  const goal = parentPhasePanel.querySelector("[data-parent-phase-goal]");
+  const graphKey = graphTrendKey("parent", goal.value);
+  const message = parentPhasePanel.querySelector("[data-parent-phase-message]");
+  const action = button.dataset.parentPhaseAction;
+  const first = action === "first-baseline" ? parentPhasePanel.querySelector("[data-first-observation]") : null;
+  const date = first ? first.dataset.date : parentPhasePanel.querySelector("[data-parent-phase-date]").value;
+  if (!date || (first && !first.value)) {
+    message.textContent = first ? "Identify the first observation before saving." : "Choose a phase start date.";
+    return;
+  }
+  const decision = first ? `Baseline for this observation only: ${first.selectedOptions[0].textContent}`
+    : `${action === "start-treatment" ? "Treatment" : "Baseline"} for all observations on and after ${date}`;
+  if (!window.confirm(`Save this phase decision for ${goal.selectedOptions[0].textContent}?\n\n${decision}`)) return;
+  button.disabled = true;
+  const user = state.currentUser;
+  try {
+    const updated = await recordParentPhaseDecision(clientId, { graphKey, action, date, observationKey: first?.value });
+    if (state.currentUser !== user) return;
+    replaceClient(updated);
+    if (currentClient()?.id === clientId) {
+      renderParentPhaseControls();
+      if (graphKey === graphTrendKey("parent", goal.value)) message.textContent = "Clinical phase saved.";
+      rerenderGraphSurfaces();
+    }
+  } catch (error) {
+    if (currentClient()?.id === clientId) message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderParentSummary() {
+  renderParentPhaseControls();
   const client = currentClient();
   const activeTargets = clientPrograms().flatMap((program) => program.targets || []).filter((target) => target.status === "active").length;
   const activeBehaviors = clientBehaviors().filter((behavior) => behavior.status !== "inactive").length;
@@ -9602,7 +9698,7 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
         </div>
       `
     : managedProgramPhase
-      ? `<p class="muted">Program phases are managed in Treatment Planning. Saved clinical transitions are retained.</p>`
+      ? `<p class="muted">${graphKey.startsWith("parent:") ? "Goal phases are managed in Parent Training." : "Program phases are managed in Treatment Planning."} Saved clinical transitions are retained.</p>`
     : !treatmentLine
       ? `<p class="muted">No explicit treatment phase line. Phase-dependent analysis requires an explicit clinical phase.</p>
           ${options.readOnly ? "" : `<button type="button" class="secondary-button" data-edit-treatment-phase-line="${escapeHtml(graphKey)}">Add treatment phase line</button>`}`
@@ -9863,6 +9959,7 @@ function captureReportClinicalSnapshot() {
   const client = currentClient();
   const programs = clientPrograms();
   const keys = new Set(reportGraphPreferenceKeys());
+  currentParentTrainingGoals().forEach(({ goalName }) => keys.add(graphTrendKey("parent", parentTrainingGoalKey({ goalName }))));
   buildParentTrainingChartModels(filteredReportSessions()).forEach(chart => keys.add(graphTrendKey("parent", chart.goalKey)));
   const phases = Object.fromEntries([...keys].map(key => {
     const program = programs.find(item => key === graphTrendKey("skill", item.id));
@@ -12653,7 +12750,8 @@ async function handleGraphDataDeleteClick(event) {
       await deleteSessionParentGoalData(
         parentDelete.dataset.sessionId,
         parentDelete.dataset.goalName,
-        parentDelete.dataset.targetName
+        parentDelete.dataset.targetName,
+        parentDelete.dataset.observationKey
       );
       await refreshDataAndCurrentViewSessions();
       render();
@@ -13955,45 +14053,6 @@ function bindSkillMeasurementControls(container, redraw) {
   });
 }
 
-function buildParentTrainingChartModels(sessions) {
-  const parentSessions = sessions.filter((session) => session.serviceType === "parent-training");
-  const goalNames = [...new Set(parentSessions.flatMap((session) => (
-    (session.parentGoals || []).map((goal) => goal.goalName)
-  )))].filter(Boolean);
-
-  return goalNames.map((goalName) => {
-    const goalKey = parentTrainingGoalKey({ goalName, targetName: "" });
-    const targetNames = [...new Set(parentSessions.flatMap((session) => (
-      (session.parentGoals || [])
-        .filter((goal) => goal.goalName === goalName)
-        .map((goal) => goal.targetName)
-    )))].filter(Boolean);
-    const series = targetNames.map((targetName) => ({
-      name: targetName,
-      meta: {
-        goalName,
-        targetName
-      },
-      points: parentSessions.flatMap((session) => {
-        const goal = (session.parentGoals || []).find((item) => (
-          item.goalName === goalName && item.targetName === targetName
-        ));
-        return goal ? [{
-          x: session.date,
-          y: graphNumericValue(goal.fidelity),
-          provider: graphObservationProvider(session, goal),
-          phase: "intervention",
-          sessionId: session.id,
-          goalName,
-          targetName,
-          note: session.notes || ""
-        }] : [];
-      })
-    })).filter((item) => item.points.length);
-    return { goalName, goalKey, series };
-  }).filter((chart) => chart.series.length);
-}
-
 function masteryMarkersForProgram(programId) {
   // Preserve target association and clinical date; mastery display follows same-day target observations.
   return (currentClient()?.planChangeLog || [])
@@ -14212,6 +14271,7 @@ function renderParentTrainingDataManagerMarkup(chart) {
     valueLabel: `${point.y}% fidelity`,
     deleteDataset: [
       'data-delete-parent-point="true"',
+      point.parentObservationKey ? `data-observation-key="${escapeHtml(point.parentObservationKey)}"` : 'disabled title="This observation has no unique reference."',
       `data-session-id="${escapeHtml(point.sessionId)}"`,
       `data-goal-name="${escapeHtml(point.goalName || chart.goalName)}"`,
       `data-target-name="${escapeHtml(point.targetName || series.name)}"`,
@@ -14220,7 +14280,7 @@ function renderParentTrainingDataManagerMarkup(chart) {
     ].join(" ")
   }))).sort((a, b) => b.date.localeCompare(a.date));
   if (!rows.length) return "";
-  const managerId = `parent:${chart.goalKey}`;
+  const managerId = `parent:${chart.goalName}`;
   state.graphDataManagerRows[managerId] = rows;
   return `
     <details class="graph-data-manager" data-graph-data-manager-id="${escapeHtml(managerId)}">
@@ -14473,7 +14533,7 @@ function drawParentTrainingChartSet(sessions, container, chartAttribute, options
       <h3>${escapeHtml(chart.goalName)}</h3>
       <canvas data-${chartAttribute}="${index}" width="760" height="320"></canvas>
       ${renderGraphLegendMarkup(chart.series, { showTrendLine: trendLineEnabled(graphTrendKey("parent", chart.goalKey)), graphKey: isReadOnly ? null : graphTrendKey("parent", chart.goalKey) })}
-      <div data-parent-training-analysis="${escapeHtml(chart.goalKey)}"></div>
+      <div data-parent-training-analysis="${index}"></div>
       ${isReadOnly ? "" : renderParentTrainingDataManagerMarkup(chart)}
     </article>
   `).join("");
@@ -14481,7 +14541,9 @@ function drawParentTrainingChartSet(sessions, container, chartAttribute, options
   const analysisTasks = [];
   charts.forEach((chart, index) => {
     const graphKey = graphTrendKey("parent", chart.goalKey);
-    const phaseConfig = options.context ? snapshotPhaseConfig(options.context, graphKey) : graphPhaseConfig(graphKey, chart.series);
+    const config = options.context ? snapshotPhaseConfig(options.context, graphKey) : graphPhaseConfig(graphKey, chart.series);
+    const phaseConfig = { ...config, phaseMarkers: config.phaseMarkers.filter(record =>
+      !record.parentGoalName || record.parentGoalName === chart.goalName) };
     drawLineChart(container.querySelector(`[data-${chartAttribute}="${index}"]`), chart.series, {
       layoutMode: options.layoutMode,
       maxY: 100,
@@ -14493,7 +14555,7 @@ function drawParentTrainingChartSet(sessions, container, chartAttribute, options
       treatmentPhaseLine: phaseConfig.treatmentPhaseLine,
       showTrendLine: trendLineEnabled(graphKey)
     });
-    const analysisMount = container.querySelector(`[data-parent-training-analysis="${escapeHtml(chart.goalKey)}"]`);
+    const analysisMount = container.querySelector(`[data-parent-training-analysis="${index}"]`);
     if (analysisMount) {
       analysisMount.innerHTML = '<p class="muted">Loading graph analysis...</p>';
       analysisTasks.push(() => {

@@ -273,7 +273,9 @@ export function buildClinicalGraphModel(series, options = {}) {
   const allPoints = series.flatMap((item) => item.points || []);
   const dates = [...new Set(allPoints.map((point) => point.x))].sort();
   const phaseBoundary = resolveTreatmentPhaseBoundary(dates, options.treatmentPhaseLine);
-  const phaseMarkers = normalizePhaseMarkers(options.phaseMarkers || [], dates, phaseBoundary);
+  const phaseMarkers = normalizePhaseMarkers(options.phaseMarkers || [], dates, phaseBoundary)
+    .filter(marker => !marker.baselineObservationKey || allPoints.some(point =>
+      point.x === marker.date && point.parentObservationKey === marker.baselineObservationKey && graphNumericValue(point.y) !== null));
   return {
     dates,
     showGridLines: false,
@@ -315,7 +317,10 @@ export function clinicalPhaseOf(record) {
 }
 
 export function programPhaseAt(records = [], point = {}) {
-  const events = records.filter(record => clinicalPhaseOf(record) && record.date)
+  // A caregiver first-point decision links one saved observation, never an entire date.
+  const events = records.filter(record => clinicalPhaseOf(record) && record.date
+    && (!record.parentGoalName || !point.goalName || record.parentGoalName === point.goalName)
+    && (!record.baselineObservationKey || (record.date === point.x && record.baselineObservationKey === point.parentObservationKey)))
     .slice().sort((a,b) => a.date.localeCompare(b.date) || String(a.effectiveAt || "").localeCompare(String(b.effectiveAt || "")));
   const linked = point.phaseRecordId && events.find(record => record.id === point.phaseRecordId);
   if (linked) return clinicalPhaseOf(linked);
@@ -1329,11 +1334,15 @@ function roundMetric(value, digits = 1) {
 }
 
 // The import pipeline stores the importing actor as therapist, not the collector.
-export function graphObservationProvider(session, observation = {}) {
-  if (session.historicalImport || session.historicalImportBatchId
+export function isHistoricalGraphObservation(session, observation = {}) {
+  return Boolean(session.historicalImport || session.historicalImportBatchId
     || ["historical-import", "historical_import"].includes(session.source)
     || observation.historicalImportRowId || observation.historicalImportBatchId
-    || observation.historicalImportMeasurementType) return null;
+    || observation.historicalImportMeasurementType);
+}
+
+export function graphObservationProvider(session, observation = {}) {
+  if (isHistoricalGraphObservation(session, observation)) return null;
   return typeof session.therapist === "string" ? session.therapist.trim() || null : null;
 }
 

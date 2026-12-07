@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { buildParentTrainingChartModels } from '../public/parent-training-graphs.js';
 import { graphNumericValue } from '../public/graph-values.js';
 import { skillObservationValue, normalizeSkillDataCollectionType } from '../public/session-utils.js';
 import { buildSkillMeasurementChart } from '../public/skill-graph-measurements.js';
@@ -38,7 +39,7 @@ test('skill graph values preserve zero counts and zero percent with actual trial
 
 test('graph builders retain unavailable dates as gaps and preserve zero and input records', () => {
   const app=readSource('app.js');
-  const names=['skillChartInputs','skillChartFromInputs','buildProgramSkillChart','behaviorChartSeries','buildBehaviorChart','buildParentTrainingChartModels'];
+  const names=['skillChartInputs','skillChartFromInputs','buildProgramSkillChart','behaviorChartSeries','buildBehaviorChart'];
   const context=vm.createContext({graphObservationProvider,graphNumericValue,skillObservationValue,normalizeSkillDataCollectionType,
     buildSkillMeasurementChart, behaviorGraphMeasurement, state:{activeClientId:'synthetic',skillGraphMeasurements:{}},
     configuredTargetsForProgram:()=>[{id:'target',name:'Target'}],
@@ -58,7 +59,7 @@ test('graph builders retain unavailable dates as gaps and preserve zero and inpu
   }));
   context.currentSessions=()=>sessions;
   const before=structuredClone(sessions);
-  const charts=[context.buildProgramSkillChart({id:'program'},sessions), {series:context.behaviorChartSeries(sessions)}, context.buildBehaviorChart('behavior',sessions), ...context.buildParentTrainingChartModels(sessions)];
+  const charts=[context.buildProgramSkillChart({id:'program'},sessions), {series:context.behaviorChartSeries(sessions)}, context.buildBehaviorChart('behavior',sessions), ...buildParentTrainingChartModels(sessions)];
   for (const chart of charts) {
     assert.deepEqual(Array.from(chart.series[0].points,p=>p.y),[0,0,...unavailable.map(()=>null)]);
     assert.equal(chart.series[0].points.length,sessions.length);

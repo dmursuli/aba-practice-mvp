@@ -232,7 +232,12 @@ function caregiverLookupMaps(client) {
     };
     const key = [normalizeText(resolved.goalName), normalizeText(resolved.targetName)].join("::");
     if (key === "::") return;
-    byComposite.set(key, resolved);
+    if (byComposite.has(key)) {
+      const previous = byComposite.get(key);
+      if (previous?.goalName !== resolved.goalName || previous?.targetName !== resolved.targetName) byComposite.set(key, null);
+    } else {
+      byComposite.set(key, resolved);
+    }
   });
   return { byComposite };
 }
@@ -345,7 +350,7 @@ export function buildHistoricalImportDuplicateMap(clientId, sessions = []) {
         date: identity.date,
         measurementType: identity.measurementType
       });
-      duplicates.set(key, { sessionId: identity.sessionId, dataType: "caregiver_training", entry: goal });
+      duplicates.set(key, { sessionId: identity.sessionId, dataType: "caregiver_training", entry: goal, ambiguous: duplicates.has(key) });
     });
   });
   return duplicates;
@@ -533,7 +538,13 @@ export function validateHistoricalImportRows({
     }
     let commitAction = "create";
     if (existingDuplicate) {
-      if (duplicateStrategy === "replace" || duplicateStrategy === "update") commitAction = "update";
+      if (duplicateStrategy === "replace" || duplicateStrategy === "update") {
+        commitAction = "update";
+        if (normalizedType === "caregiver_training" && (existingDuplicate.ambiguous
+          || existingDuplicate.entry.goalName !== resolved?.goalName || existingDuplicate.entry.targetName !== resolved?.targetName)) {
+          errors.push("The caregiver observation cannot be uniquely matched to the selected goal and target. Review its identity before correcting it.");
+        }
+      }
       else if (duplicateStrategy === "cancel") {
         commitAction = "cancel";
         errors.push("Duplicate found. Choose Skip duplicates or Replace duplicates to continue.");

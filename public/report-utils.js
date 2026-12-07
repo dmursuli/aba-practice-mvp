@@ -157,6 +157,8 @@ export function sanitizeCustomPhaseLines(source = {}) {
         return entries;
       }
       entries.push({
+        ...(key.startsWith("parent:") && typeof line?.parentGoalName === "string" && line.parentGoalName ? { parentGoalName: line.parentGoalName } : {}),
+        ...(key.startsWith("parent:") && line?.baselineObservationKey ? { baselineObservationKey: sanitizeText(line.baselineObservationKey) } : {}),
         ...(line?.historicalDecision === true ? {historicalDecision:true,baselineBefore:line.baselineBefore === true,clinicalPhase:line.clinicalPhase === "baseline" ? "baseline" : "intervention",decidedBy:sanitizeText(line.decidedBy),decidedAt:sanitizeText(line.decidedAt),sessionId:sanitizeText(line.sessionId)} : {}),
         ...(line?.historicalDecision && line.initial === true ? {initial:true} : {}),
         ...(line?.historicalDecision && line.position === "after-date" ? {position:"after-date"} : {}),

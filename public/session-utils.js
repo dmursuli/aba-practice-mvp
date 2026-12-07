@@ -35,19 +35,19 @@ export function removeBehaviorPointFromSession(session, behaviorId) {
   };
 }
 
-export function removeParentGoalPointFromSession(session, goalName, targetName) {
-  const parentGoals = Array.isArray(session?.parentGoals) ? session.parentGoals : [];
-  const normalizedGoalName = String(goalName || "").trim().toLowerCase();
-  const normalizedTargetName = String(targetName || "").trim().toLowerCase();
-  const nextParentGoals = parentGoals.filter((goal) => (
-    String(goal?.goalName || "").trim().toLowerCase() !== normalizedGoalName
-    || String(goal?.targetName || "").trim().toLowerCase() !== normalizedTargetName
-  ));
-  const removed = nextParentGoals.length !== parentGoals.length;
-  return {
-    removed,
-    session: removed ? { ...session, parentGoals: nextParentGoals } : session
-  };
+export function parentObservationKey(session, goal) {
+  const id = goal.observationId ?? (goal.historicalImportRowId || goal.id || "");
+  return JSON.stringify([session.id, goal.goalName, goal.targetName, id]);
+}
+
+export function removeParentGoalPointFromSession(session, goalName, targetName, observationKey = null) {
+  const goals = session?.parentGoals || [];
+  const normalize = value => String(value || "").trim().toLowerCase();
+  const matches = goals.filter(goal => normalize(goal.goalName) === normalize(goalName)
+    && normalize(goal.targetName) === normalize(targetName)
+    && (observationKey === null || parentObservationKey(session, goal) === observationKey));
+  if (matches.length !== 1) return { removed: false, ambiguous: matches.length > 1, session };
+  return { removed: true, session: { ...session, parentGoals: goals.filter(goal => goal !== matches[0]) } };
 }
 
 export function duplicateTargetIdsFromPrograms(programs = []) {
