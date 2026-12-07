@@ -324,3 +324,31 @@ test('known same-day transition before every plotted timestamp is hidden; date-o
  assert.equal(render([{name:'A',points}],{phaseMarkers:[record]}).layout.events.length,0);
  assert.equal(render([{name:'A',points:[{x:record.date,y:40}]}],{phaseMarkers:[{...record,effectiveAt:undefined}]}).layout.events.length,1);
 });
+
+test('first-observation Baseline line uses the selected dot on separate dates and within a shared date', () => {
+  const date = '2026-01-03';
+  const point = (key, x, y, time) => ({
+    x, y, parentObservationKey: key, ...(time ? {recordedAt: x + 'T' + time + 'Z'} : {})
+  });
+  const first = point('selected', date, 40);
+  const later = point('later', '2026-01-09', 60);
+  const early = point('early', date, 100, '09:00:00');
+  const late = point('late', date, 60, '13:00:00');
+  for (const [selected, points] of [
+    [first, [later, first]],
+    [early, [late, early, later]],
+    [first, [late, first, early]],
+    [late, [point('peer', date, 100), {...late, recordedAt: ''}]]
+  ]) {
+    const input = [{name: 'Caregiver target', points}];
+    const baseline = {id: 'first', date, phaseType: 'environmental', clinicalPhase: 'baseline',
+      historicalDecision: true, label: 'Baseline (first observation)', baselineObservationKey: selected.parentObservationKey};
+    const {layout, strokes} = render(input, {phaseMarkers: [baseline]});
+    const anchor = layout.observationAnchors.find(({point}) => point.parentObservationKey === selected.parentObservationKey);
+    assert.equal(layout.events[0].renderX, anchor.x);
+    const line = strokes.find(stroke => stroke.color === '#7a4f00');
+    assert.deepEqual(line.path.map(vertex => vertex.x), [anchor.x, anchor.x]);
+    assert.deepEqual(layout.observationAnchors.filter(({point}) => point.effectiveProgramPhase === 'baseline')
+      .map(({point}) => point.parentObservationKey), [selected.parentObservationKey]);
+  }
+});

@@ -5,6 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 
+async function assertBaselineAlignment(canvas) {
+  const { markerX, pointX } = await canvas.evaluate(el => {
+    const { events, observationAnchors } = el.__clinicalGraphLayout;
+    const marker = events.find(event => event.baselineObservationKey);
+    const anchor = observationAnchors.find(({point}) => point.parentObservationKey === marker.baselineObservationKey);
+    return { markerX: marker.renderX, pointX: anchor.x };
+  });
+  assert.ok(Number.isFinite(pointX));
+  assert.equal(markerX, pointX);
+}
+
 test("BCBA saves phases from Parent Training and exports the same classified chart from the Funder Report", async t => {
   const directory = await mkdtemp(join(tmpdir(), "parent-phase-ui-"));
   process.env.DB_PATH = join(directory, "db.json");
@@ -63,7 +74,9 @@ test("BCBA saves phases from Parent Training and exports the same classified cha
     assert.deepEqual((await stale.json()).profile.graphPhaseLines, stored.clients[0].profile.graphPhaseLines);
     await page.goto(url + "/?view=graphs&client=c");
     await page.locator('[data-graph-scope-tab="parent"]').click();
-    const live = await page.locator("[data-parent-training-chart]").first().evaluate(el =>
+    const liveCanvas = page.locator("[data-parent-training-chart]").first();
+    await assertBaselineAlignment(liveCanvas);
+    const live = await liveCanvas.evaluate(el =>
       el.__clinicalGraphLayout.observationAnchors.map(({point}) => [point.sessionId, point.targetName, point.effectiveProgramPhase]));
     await page.goto(url + "/?view=report&client=c");
     await page.locator("#save-funder-report").click();
@@ -73,10 +86,13 @@ test("BCBA saves phases from Parent Training and exports the same classified cha
     const key = "parent:caregiver practice::";
     assert.equal(snapshot.phases[key].phaseMarkers[0].baselineObservationKey,
       stored.clients[0].profile.graphPhaseLines[key][0].baselineObservationKey);
+    await page.locator("#report-parent-training-charts").scrollIntoViewIfNeeded();
+    const canvas = page.locator("[data-report-parent-training-chart]").first();
+    await assertBaselineAlignment(canvas);
     const downloaded = page.waitForEvent("download");
     await page.locator("#download-funder-html").click();
     const html = await readFile(await (await downloaded).path(), "utf8");
-    const canvas = page.locator("[data-report-parent-training-chart]").first();
+    await assertBaselineAlignment(canvas);
     const graph = await canvas.evaluate(el => ({
       phases: el.__clinicalGraphLayout.observationAnchors.map(({point}) => [point.sessionId, point.targetName, point.effectiveProgramPhase]),
       labels: el.__clinicalGraphLayout.events.map(marker => marker.label),
@@ -89,6 +105,7 @@ test("BCBA saves phases from Parent Training and exports the same classified cha
     await page.evaluate(() => { window.print = () => { document.body.dataset.printPrepared = "true"; }; });
     await page.locator("#print-funder-report").click();
     await page.waitForSelector('body[data-print-prepared="true"]');
+    await assertBaselineAlignment(canvas);
     assert.ok((await page.pdf()).subarray(0,5).equals(Buffer.from("%PDF-")));
   } finally {
     await browser.close();
