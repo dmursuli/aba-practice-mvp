@@ -3,15 +3,16 @@ import assert from 'node:assert/strict';
 import {buildMarkerLabels,buildClinicalGraphModel,buildClinicalGraphLayout,deriveProgramPhases,drawLineChart,buildStrokeSegments,buildGraphAnalysis,buildChartLayout} from '../public/charts.js';
 import {sanitizeClinicalSnapshot,snapshotPhaseConfig} from '../public/report-snapshot.js';
 import {buildSkillMeasurementChart} from '../public/skill-graph-measurements.js';
+import {buildParentTrainingChartModels} from '../public/parent-training-graphs.js';
 import {behaviorMeasurementGate} from '../public/behavior-graph-measurements.js';
 const series=[{name:'A',meta:{targetId:'a'},points:[{x:'2026-01-01',y:0},{x:'2026-01-03',y:50},{x:'2026-01-10',y:90}]}];
 const marker=(id,date='2026-01-02',extra={})=>({id,date,label:'Target mastered',phaseType:'targetMastered',targetIds:['a'],...extra});
 const layout=(input=series,options={},width=720)=>{const derived=deriveProgramPhases(input,options);return buildClinicalGraphLayout(derived,buildClinicalGraphModel(derived,options),64,width,options.graphType==='behavior'?'calendar':'sequence');};
-function render(input,options={}) {
+function render(input,options={},width=804) {
  const strokes=[],labels=[],arcs=[],operations=[];let path=[];
  const ctx={scale(){},clearRect(){},fillRect(){},save(){},restore(){},translate(){},rotate(){},fill(){},setLineDash(v){this.dash=v;},measureText:t=>({width:t.length*6}),
   fillText(t,x){labels.push({t,x});},beginPath(){path=[];},moveTo(x,y){path.push({x,y});},lineTo(x,y){path.push({x,y});},arc(x,y){arcs.push({x,y});operations.push({kind:"point"});},stroke(){operations.push({kind:"stroke",color:this.strokeStyle});strokes.push({color:this.strokeStyle,dash:this.dash||[],path:[...path]});}};
- const canvas={style:{},getContext:()=>ctx,getBoundingClientRect:()=>({width:804,left:0,top:0})};
+ const canvas={style:{},getContext:()=>ctx,getBoundingClientRect:()=>({width,left:0,top:0})};
  const previous=globalThis.window;globalThis.window={devicePixelRatio:1};
  try{drawLineChart(canvas,input,{maxY:100,...options});}finally{globalThis.window=previous;}
  return {canvas,strokes,labels,arcs,operations,layout:canvas.__clinicalGraphLayout};
@@ -325,30 +326,51 @@ test('known same-day transition before every plotted timestamp is hidden; date-o
  assert.equal(render([{name:'A',points:[{x:record.date,y:40}]}],{phaseMarkers:[{...record,effectiveAt:undefined}]}).layout.events.length,1);
 });
 
-test('first-observation Baseline line uses the selected dot on separate dates and within a shared date', () => {
-  const date = '2026-01-03';
-  const point = (key, x, y, time) => ({
-    x, y, parentObservationKey: key, ...(time ? {recordedAt: x + 'T' + time + 'Z'} : {})
-  });
-  const first = point('selected', date, 40);
-  const later = point('later', '2026-01-09', 60);
-  const early = point('early', date, 100, '09:00:00');
-  const late = point('late', date, 60, '13:00:00');
-  for (const [selected, points] of [
-    [first, [later, first]],
-    [early, [late, early, later]],
-    [first, [late, first, early]],
-    [late, [point('peer', date, 100), {...late, recordedAt: ''}]]
-  ]) {
-    const input = [{name: 'Caregiver target', points}];
-    const baseline = {id: 'first', date, phaseType: 'environmental', clinicalPhase: 'baseline',
-      historicalDecision: true, label: 'Baseline (first observation)', baselineObservationKey: selected.parentObservationKey};
-    const {layout, strokes} = render(input, {phaseMarkers: [baseline]});
-    const anchor = layout.observationAnchors.find(({point}) => point.parentObservationKey === selected.parentObservationKey);
-    assert.equal(layout.events[0].renderX, anchor.x);
-    const line = strokes.find(stroke => stroke.color === '#7a4f00');
-    assert.deepEqual(line.path.map(vertex => vertex.x), [anchor.x, anchor.x]);
-    assert.deepEqual(layout.observationAnchors.filter(({point}) => point.effectiveProgramPhase === 'baseline')
-      .map(({point}) => point.parentObservationKey), [selected.parentObservationKey]);
+test('Parent Training and Skill Acquisition render equivalent phase transitions at the same coordinates', () => {
+  const first = '2026-01-03', treatmentDay = '2026-01-09', last = '2026-01-11';
+  const sessions = [
+    ['peer', first, 100, ''], ['selected', first, 40, '09:00'], ['later', first, 60, '13:00'],
+    ['treatment', treatmentDay, 70, ''], ['mastered', last, 90, '']
+  ].map(([id,date,fidelity,time]) => ({
+    id, date, serviceType: 'parent-training', parentGoals: [{goalName:'Practice',targetName:'A',fidelity,
+      recordedAt: time && date + 'T' + time + ':00Z'}]
+  }));
+  const parentSeries = buildParentTrainingChartModels(sessions)[0].series;
+  const skillSeries = buildSkillMeasurementChart({id:'p'}, [{id:'a',name:'A'}], sessions.map(session => ({
+    x:session.date, sessionId:session.id, recordedAt:session.parentGoals[0].recordedAt,
+    targetId:'a', independence:session.parentGoals[0].fidelity
+  }))).series;
+  const key = parentSeries[0].points.find(point => point.sessionId === 'selected').parentObservationKey;
+  const baseline = {id:'b',date:first,label:'Baseline',clinicalPhase:'baseline',phaseType:'environmental'};
+  const parentFirst = {...baseline,label:'Baseline (first observation)',baselineObservationKey:key,historicalDecision:true};
+  const treatment = {id:'t',date:treatmentDay,label:'Treatment',clinicalPhase:'intervention',historicalDecision:true,baselineBefore:false};
+  const mastery = {id:'m',date:last,label:'Target mastered',phaseType:'targetMastered',targetName:'A'};
+  const strokes = result => result.strokes.filter(stroke => stroke.color === '#7a4f00').map(stroke => stroke.path.map(vertex => vertex.x));
+  for (const width of [360,804]) {
+    for (const [start,end] of [[first,last],[first,first],[treatmentDay,last]]) {
+      const inRange = series => series.map(item => ({...item,points:item.points.filter(p => p.x >= start && p.x <= end)}));
+      for (const [parentBaseline,skillBaseline] of [[parentFirst,{...baseline,initial:true}], [baseline,baseline]]) {
+        const draw = (series,record) => render(inRange(series),{graphType:'skill',phaseMarkers:[record,treatment,mastery]},width);
+        const parent = draw(parentSeries,parentBaseline);
+        const skill = draw(skillSeries,skillBaseline);
+        assert.deepEqual(strokes(parent), strokes(skill));
+        assert.deepEqual(parent.arcs, skill.arcs);
+        const events = parent.layout.events;
+        const anchors = parent.layout.observationAnchors;
+        if (parentBaseline === parentFirst) {
+          assert.ok(events.every(event => event.id !== 'b'));
+          assert.deepEqual(anchors.filter(({point}) => point.effectiveProgramPhase === 'baseline')
+            .map(({point}) => point.parentObservationKey), start === first ? [key] : []);
+        } else if (start === first) {
+          assert.ok(events.find(event => event.id === 'b').renderX < Math.min(...anchors.map(anchor => anchor.x)));
+        }
+        if (start === first && end === last) {
+          const tx = events.find(event => event.id === 't').renderX;
+          assert.ok(anchors.filter(({point}) => point.x < treatmentDay).every(anchor => anchor.x < tx));
+          assert.ok(tx < anchors.find(({point}) => point.x === treatmentDay).x);
+          assert.ok(events.find(event => event.id === 'm').renderX > Math.max(...anchors.map(anchor => anchor.x)));
+        }
+      }
+    }
   }
 });

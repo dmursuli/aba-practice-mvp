@@ -269,17 +269,11 @@ export function redrawLineChartTrend(canvas, showTrendLine) {
   return true;
 }
 
-function matchesBaselineObservation(point, marker) {
-  return point.x === marker.date && point.parentObservationKey === marker.baselineObservationKey
-    && graphNumericValue(point.y) !== null;
-}
-
 export function buildClinicalGraphModel(series, options = {}) {
   const allPoints = series.flatMap((item) => item.points || []);
   const dates = [...new Set(allPoints.map((point) => point.x))].sort();
   const phaseBoundary = resolveTreatmentPhaseBoundary(dates, options.treatmentPhaseLine);
-  const phaseMarkers = normalizePhaseMarkers(options.phaseMarkers || [], dates, phaseBoundary)
-    .filter(marker => !marker.baselineObservationKey || allPoints.some(point => matchesBaselineObservation(point, marker)));
+  const phaseMarkers = normalizePhaseMarkers(options.phaseMarkers || [], dates, phaseBoundary);
   return {
     dates,
     showGridLines: false,
@@ -664,7 +658,9 @@ export function normalizePhaseMarkers(markers = [], dates = [], phaseBoundary = 
     .map((marker) => normalizePhaseMarker(marker))
     .filter(Boolean)
     .filter((marker) => {
-      if (!marker.date || marker.hidden || marker.deleted || marker.initial) return false;
+      // A keyed first observation establishes the initial Baseline just like a
+      // Skill Acquisition initial record. Both classify data without a transition stroke.
+      if (!marker.date || marker.hidden || marker.deleted || marker.initial || marker.baselineObservationKey) return false;
       if (["baseline", "treatment", "intervention", "maintenance", "generalization"].includes(String(marker.label || marker.phaseType).toLowerCase())) return true;
       if (!phaseBoundary) {
         return true;
@@ -989,12 +985,6 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
   }).filter(Boolean);
   const eventKey = event => [event.date,event.effectiveAt || event.timestamp || "",event.id || "",event.label || "",event.targetId || (event.targetIds || []).join(",")].join("|");
   const resolved = assigned.map(event=>{
-    // A point-specific Baseline shares the dot's final X, including its intraday offset.
-    // Keep interval assignments intact so neighboring annotations retain their spacing.
-    if (event.baselineObservationKey) {
-      const point = ordered.observations.find(point => matchesBaselineObservation(point, event));
-      return {...event, renderX: pointX(point)};
-    }
     const interval = intervals.find(item=>item.index===event.intervalIndex);
     const peers = assigned.filter(item=>item.intervalIndex===event.intervalIndex && item.regionLeft===event.regionLeft && item.regionRight===event.regionRight).sort((a,b)=>eventKey(a).localeCompare(eventKey(b)) || a.sourceIndex-b.sourceIndex);
     let regionLeft = Math.max(interval.left,...peers.map(item=>item.regionLeft));
