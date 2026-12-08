@@ -395,7 +395,9 @@ test('first-observation Baseline stroke is midway from its selected dot to the n
     assert.equal(line.renderX, (selected.x + next.x) / 2);
     assert.ok(result.strokes.some(stroke => stroke.color === '#7a4f00'
       && stroke.path.length === 2 && stroke.path.every(vertex => vertex.x === line.renderX)));
-    assert.ok(result.labels.some(label => label.t === baseline.label && label.x === line.renderX));
+    assert.ok(result.labels.some(label => label.t === 'Treatment' && label.x === line.renderX));
+    assert.ok(result.labels.every(label => label.t !== baseline.label));
+    assert.equal(line.clinicalPhase, 'baseline');
     assert.equal(selected.point.effectiveProgramPhase,'baseline');
     assert.equal(next.point.effectiveProgramPhase,sameDay ? null : 'intervention');
     if (!sameDay) {

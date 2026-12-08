@@ -788,7 +788,8 @@ export function buildMarkerLabels(markers, measureText) {
   const visible = markers.filter(marker => marker.label && Number.isFinite(marker.renderX));
   const mastery = marker => isTargetMasteryMarker(marker) && marker.label.trim().toLowerCase() === "target mastered";
   const label = (text, anchorX) => ({text, anchorX, color:"#7a4f00", marker:true});
-  const labels = visible.filter(marker => !mastery(marker)).map(marker => label(marker.label, marker.renderX));
+  const labels = visible.filter(marker => !mastery(marker))
+    .map(marker => label(marker.baselineObservationKey ? "Treatment" : marker.label, marker.renderX));
   const sorted = visible.filter(mastery).slice().sort((a,b) => a.renderX-b.renderX);
   const threshold = measureText("Target mastered") + 12;
   let first, last;
