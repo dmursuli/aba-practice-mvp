@@ -353,12 +353,13 @@ test('Parent Training and Skill Acquisition render equivalent phase transitions 
         const draw = (series,record) => render(inRange(series),{graphType:'skill',phaseMarkers:[record,treatment,mastery]},width);
         const parent = draw(parentSeries,parentBaseline);
         const skill = draw(skillSeries,skillBaseline);
-        assert.deepEqual(strokes(parent), strokes(skill));
+        const firstMarker = parent.layout.events.find(event => event.baselineObservationKey);
+        assert.deepEqual(strokes(parent).filter(([x]) => x !== firstMarker?.renderX), strokes(skill));
         assert.deepEqual(parent.arcs, skill.arcs);
         const events = parent.layout.events;
         const anchors = parent.layout.observationAnchors;
         if (parentBaseline === parentFirst) {
-          assert.ok(events.every(event => event.id !== 'b'));
+          assert.equal(Boolean(firstMarker), start === first);
           assert.deepEqual(anchors.filter(({point}) => point.effectiveProgramPhase === 'baseline')
             .map(({point}) => point.parentObservationKey), start === first ? [key] : []);
         } else if (start === first) {
@@ -371,6 +372,35 @@ test('Parent Training and Skill Acquisition render equivalent phase transitions 
           assert.ok(events.find(event => event.id === 'm').renderX > Math.max(...anchors.map(anchor => anchor.x)));
         }
       }
+    }
+  }
+});
+
+test('first-observation Baseline stroke is midway from its selected dot to the next plotted X', () => {
+  const first = '2026-03-01', second = '2026-03-02';
+  const baseline = {date:first, label:'Baseline (first observation)', clinicalPhase:'baseline',
+    historicalDecision:true, baselineObservationKey:'selected'};
+  for (const sameDay of [false, true]) {
+    const nextDate = sameDay ? first : second;
+    const input = [{name:'A', points:[
+      {x:nextDate, y:100, recordedAt:nextDate + 'T12:00:00Z', parentObservationKey:'next'},
+      {x:first, y:40, recordedAt:first + 'T09:00:00Z', parentObservationKey:'selected'}
+    ]}];
+    const treatment = {date:second, label:'Treatment', clinicalPhase:'intervention', historicalDecision:true};
+    const result = render(input,{phaseMarkers:[baseline,treatment]});
+    const [selected,next] = result.layout.observationAnchors;
+    const line = result.layout.events.find(event => event.baselineObservationKey === 'selected');
+    assert.ok(line, 'the selected Baseline must have a visible line');
+    assert.ok(selected.x < line.renderX && line.renderX < next.x);
+    assert.equal(line.renderX, (selected.x + next.x) / 2);
+    assert.ok(result.strokes.some(stroke => stroke.color === '#7a4f00'
+      && stroke.path.length === 2 && stroke.path.every(vertex => vertex.x === line.renderX)));
+    assert.ok(result.labels.some(label => label.t === baseline.label && label.x === line.renderX));
+    assert.equal(selected.point.effectiveProgramPhase,'baseline');
+    assert.equal(next.point.effectiveProgramPhase,sameDay ? null : 'intervention');
+    if (!sameDay) {
+      const tx = result.layout.events.find(event => event.label === 'Treatment');
+      assert.ok(line.renderX < tx.renderX && tx.renderX < next.x);
     }
   }
 });

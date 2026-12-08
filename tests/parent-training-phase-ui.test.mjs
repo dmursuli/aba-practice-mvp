@@ -6,17 +6,23 @@ import { join } from "node:path";
 import { chromium } from "playwright";
 
 async function assertPhaseBoundary(canvas) {
-  const { labels, treatmentX, previousX, firstTreatmentX } = await canvas.evaluate(el => {
+  const { labels, baselineX, selectedX, nextX, treatmentX, previousX, firstTreatmentX } = await canvas.evaluate(el => {
     const { events, observationAnchors } = el.__clinicalGraphLayout;
+    const baseline = events.find(event => event.baselineObservationKey);
+    const selectedX = observationAnchors.find(({point}) => point.parentObservationKey === baseline.baselineObservationKey).x;
     const treatment = events.find(event => event.clinicalPhase === "intervention");
     return {
       labels: events.map(event => event.label),
+      baselineX: baseline.renderX, selectedX,
+      nextX: Math.min(...observationAnchors.map(anchor => anchor.x).filter(x => x > selectedX)),
       treatmentX: treatment.renderX,
       previousX: Math.max(...observationAnchors.filter(({point}) => point.x < treatment.date).map(anchor => anchor.x)),
       firstTreatmentX: Math.min(...observationAnchors.filter(({point}) => point.x >= treatment.date).map(anchor => anchor.x))
     };
   });
-  assert.deepEqual(labels, ["Treatment"]);
+  assert.deepEqual(labels, ["Baseline (first observation)", "Treatment"]);
+  assert.ok(selectedX < baselineX && baselineX < nextX);
+  assert.equal(baselineX, (selectedX + nextX) / 2);
   assert.ok(previousX < treatmentX && treatmentX < firstTreatmentX);
   assert.equal(treatmentX, (previousX + firstTreatmentX) / 2);
 }
@@ -105,7 +111,7 @@ test("BCBA saves phases from Parent Training and exports the same classified cha
     }));
     assert.deepEqual(graph.phases, live);
     assert.deepEqual(graph.phases.filter(point => point[2]), [["s4","A","baseline"],["s1","A","intervention"]]);
-    assert.deepEqual(graph.labels, ["Treatment"]);
+    assert.deepEqual(graph.labels, ["Baseline (first observation)", "Treatment"]);
     assert.ok(html.includes(graph.image));
     await page.evaluate(() => { window.print = () => { document.body.dataset.printPrepared = "true"; }; });
     await page.locator("#print-funder-report").click();

@@ -269,11 +269,16 @@ export function redrawLineChartTrend(canvas, showTrendLine) {
   return true;
 }
 
+function isBaselineAnchor(point, marker) {
+  return point.parentObservationKey === marker.baselineObservationKey && point.x === marker.date && graphNumericValue(point.y) !== null;
+}
+
 export function buildClinicalGraphModel(series, options = {}) {
   const allPoints = series.flatMap((item) => item.points || []);
   const dates = [...new Set(allPoints.map((point) => point.x))].sort();
   const phaseBoundary = resolveTreatmentPhaseBoundary(dates, options.treatmentPhaseLine);
-  const phaseMarkers = normalizePhaseMarkers(options.phaseMarkers || [], dates, phaseBoundary);
+  const phaseMarkers = normalizePhaseMarkers(options.phaseMarkers || [], dates, phaseBoundary)
+    .filter(marker => !marker.baselineObservationKey || allPoints.some(point => isBaselineAnchor(point, marker)));
   return {
     dates,
     showGridLines: false,
@@ -658,9 +663,8 @@ export function normalizePhaseMarkers(markers = [], dates = [], phaseBoundary = 
     .map((marker) => normalizePhaseMarker(marker))
     .filter(Boolean)
     .filter((marker) => {
-      // A keyed first observation establishes the initial Baseline just like a
-      // Skill Acquisition initial record. Both classify data without a transition stroke.
-      if (!marker.date || marker.hidden || marker.deleted || marker.initial || marker.baselineObservationKey) return false;
+      if (!marker.date || marker.hidden || marker.deleted || marker.initial) return false;
+      if (marker.baselineObservationKey) return true;
       if (["baseline", "treatment", "intervention", "maintenance", "generalization"].includes(String(marker.label || marker.phaseType).toLowerCase())) return true;
       if (!phaseBoundary) {
         return true;
@@ -942,6 +946,8 @@ export function buildObservationEventPositions(series, markers = []) {
     intradayOffset:point => intradayOffsets.get(point),events:markers.map(marker => ({...marker}))};
 }
 
+const midpoint = (left, right) => (left + right) / 2;
+
 export function buildClinicalGraphLayout(series, model, left, width, spacing = "sequence") {
   const {dates, phaseBoundary, phaseMarkers} = model;
   const boundaryMarker = phaseBoundary ? {...phaseBoundary,date:phaseBoundary.configuredDate,position:"date"} : null;
@@ -960,7 +966,18 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
   const edgeSpace = Math.min(28,width*0.08);
   const edges = anchors.length ? [Math.max(left,anchors[0]-edgeSpace),...anchors,Math.min(left+width,anchors.at(-1)+edgeSpace)] : [];
   const intervals = edges.slice(1).map((right,index)=>({index,left:edges[index],right})).filter(interval=>interval.right>interval.left);
+  const plotted = ordered.observations.filter(point => graphNumericValue(point.y) !== null);
   const assigned = ordered.events.map((marker,sourceIndex) => {
+    if (marker.baselineObservationKey) {
+      const anchor = plotted.find(point => isBaselineAnchor(point, marker));
+      if (!anchor) return null;
+      const start = pointX(anchor);
+      const next = Math.min(...plotted.map(pointX).filter(x => x > start));
+      // Coincident dots share one X. With no later dot, use the existing trailing interval.
+      const end = Number.isFinite(next) ? next : intervals.find(interval => interval.left === start)?.right;
+      if (end === undefined) return null;
+      return {...marker, sourceIndex, renderX:midpoint(start, end), breaksLine:true};
+    }
     const mastery = isTargetMasteryMarker(marker);
     const observations = mastery
       ? masteryObservations(series,marker).filter(point => graphNumericValue(point.y) !== null)
@@ -977,25 +994,28 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
     if (!candidates.length) return null;
     // Semantic bounds first; global open intervals prevent collisions with any
     // target's data. Edge/clamped events use the nearest available interval.
-    const preferred = Number.isFinite(previous) && Number.isFinite(next) && !clamp ? (previous+next)/2 : null;
+    const preferred = Number.isFinite(previous) && Number.isFinite(next) && !clamp ? midpoint(previous, next) : null;
     const interval = preferred !== null
       ? candidates.reduce((best,item)=>Math.abs((item.left+item.right)/2-preferred)<Math.abs((best.left+best.right)/2-preferred)?item:best)
       : Number.isFinite(previous) ? candidates[0] : candidates.at(-1);
     return {...marker,sourceIndex,intervalIndex:interval.index,regionLeft:interval.left,regionRight:interval.right,nearLeft:clamp || !Number.isFinite(next),nearRight:!Number.isFinite(previous),breaksLine:!mastery};
   }).filter(Boolean);
   const eventKey = event => [event.date,event.effectiveAt || event.timestamp || "",event.id || "",event.label || "",event.targetId || (event.targetIds || []).join(",")].join("|");
+  const baselineX = assigned.find(event => event.baselineObservationKey)?.renderX;
   const resolved = assigned.map(event=>{
+    if (event.baselineObservationKey) return event;
     const interval = intervals.find(item=>item.index===event.intervalIndex);
     const peers = assigned.filter(item=>item.intervalIndex===event.intervalIndex && item.regionLeft===event.regionLeft && item.regionRight===event.regionRight).sort((a,b)=>eventKey(a).localeCompare(eventKey(b)) || a.sourceIndex-b.sourceIndex);
     let regionLeft = Math.max(interval.left,...peers.map(item=>item.regionLeft));
     let regionRight = Math.min(interval.right,...peers.map(item=>item.regionRight));
     if (peers.some(item=>item.nearLeft)) regionRight = Math.min(regionRight,regionLeft+edgeSpace);
     else if (peers.some(item=>item.nearRight)) regionLeft = Math.max(regionLeft,regionRight-edgeSpace);
+    // Leave the midpoint for Baseline when Treatment or another marker shares the gap.
+    if (regionLeft < baselineX && baselineX < regionRight) regionLeft = baselineX;
     return {...event,renderX:regionLeft+(regionRight-regionLeft)*(peers.indexOf(event)+1)/(peers.length+1)};
   });
   // Visibility only: retain phase records for classification/analysis and resolve
   // all peers first so hiding an old Treatment line cannot move other markers.
-  const plotted = ordered.observations.filter(point => graphNumericValue(point.y) !== null);
   const visible = resolved.filter(event => !(clinicalPhaseOf(event) === "intervention" && plotted.length
     && plotted.every(point => event.date < point.x || (event.date === point.x && event.effectiveAt && point.recordedAt
       && Date.parse(event.effectiveAt) < Date.parse(point.recordedAt) && observationSideOfEvent(point,event) > 0))));
