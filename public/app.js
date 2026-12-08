@@ -5,7 +5,7 @@ import { recordParentPhaseDecision, recordProgramClinicalAction, discardSessionD
 import { clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
 import { graphScopeVisibility } from "./graph-ui.js";
 import { graphNumericValue } from "./graph-values.js";
-import { historicalProgramDates, buildSkillMeasurementChart, skillMeasurementSettings } from "./skill-graph-measurements.js";
+import { historicalProgramDates, buildSkillMeasurementChart, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
 import { behaviorGraphMeasurement, behaviorMeasurementGate, behaviorMeasurementLabel, drawBehaviorMeasurementChart, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
 import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
 import { adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, isLegacyGeneratedParentTrainingSummary, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
@@ -10061,6 +10061,11 @@ function applyFunderReportDraft(draft = {}) {
     const restoredAutofill = generatedSectionAutofill[field.name];
     if (typeof restoredAutofill === "string" && restoredAutofill) {
       field.dataset.autofillValue = restoredAutofill;
+      // Retire the old sentence only when the saved autofill proves the text was untouched.
+      if (draft.metadata?.draftStatus === "draft" && field.name === "progressSummary" && field.value === restoredAutofill) {
+        field.value = restoredAutofill.replace(/ Average skill independence was [^ ]+%\.(?= Behavior data were reviewed across tracked behaviors for treatment planning\.$)/, "");
+        field.dataset.autofillValue = field.value;
+      }
     } else if (field.name === "skillAcquisitionSummary" && isLegacyGeneratedSkillAcquisitionSummary(field.value || "")) {
       field.dataset.autofillValue = String(field.value || "");
     } else if (field.name === "parentTrainingSummary" && isLegacyGeneratedParentTrainingSummary(field.value || "")) {
@@ -10193,7 +10198,6 @@ function buildFunderReportPreviewMarkup() {
   const fallback = (key, build) => context ? context.defaults[key] : build();
   const sessions = filteredReportSessions().slice().reverse();
   const values = new FormData(reportForm);
-  const metrics = funderReportMetrics(sessions);
   return `
     <section class="report-document">
       <p class="muted">${escapeHtml(reportContextDisclosure())}</p>
@@ -10204,9 +10208,7 @@ function buildFunderReportPreviewMarkup() {
       </div>
       <div class="report-stat-grid">
         <div><strong>${sessions.length}</strong><span>Sessions reviewed</span></div>
-        <div><strong>${metrics.averageIndependence}%</strong><span>Average independence</span></div>
-        <div><strong>${metrics.targetsReviewed}</strong><span>Targets with data</span></div>
-        <div><strong>${metrics.totalBehaviorFrequency}</strong><span>Total behavior frequency</span></div>
+        <div><strong>${reportTargetCount(sessions)}</strong><span>Targets with data</span></div>
       </div>
       <section>
         <h3>Background Information</h3>
@@ -10252,7 +10254,7 @@ function buildFunderReportPreviewMarkup() {
       </section>
       <section>
         <h3>Progress Summary</h3>
-        ${reportParagraph(values.get("progressSummary") || `Across the reporting period, ${context?.clientName || client?.name || "client"} completed ${sessions.length} documented sessions. Average skill independence was ${metrics.averageIndependence}%. Behavior data were reviewed across tracked behaviors for treatment planning.`)}
+        ${reportParagraph(values.get("progressSummary") || buildReportProgressSummary(sessions))}
       </section>
       <section>
         <h3>Standardized Assessment</h3>
@@ -10381,11 +10383,9 @@ async function handleSaveFunderReportDraft(refreshClinical = false) {
   }
 }
 
-function buildReportProgressSummary() {
-  const client = currentClient();
-  const sessions = filteredReportSessions();
-  const metrics = funderReportMetrics(sessions);
-  return `Across the reporting period, ${reportClinicalContext()?.clientName || client?.name || "client"} completed ${sessions.length} documented sessions. Average skill independence was ${metrics.averageIndependence}%. Behavior data were reviewed across tracked behaviors for treatment planning.`;
+function buildReportProgressSummary(sessions = filteredReportSessions()) {
+  const clientName = reportClinicalContext()?.clientName || currentClient()?.name || "the client";
+  return `The reporting period for ${clientName} includes ${sessions.length} documented session record${sessions.length === 1 ? "" : "s"}.`;
 }
 
 function applyIntakeInterviewToReport(force = false) {
@@ -12217,14 +12217,14 @@ function generate97151Note() {
   const assessmentType = values.get("indirectAssessmentType") || "caregiver interview and record review";
   const standardizedType = values.get("standardizedAssessmentType") || "clinical observation";
   const sessions = filteredReportSessions();
-  const metrics = funderReportMetrics(sessions);
+  const targetCount = reportTargetCount(sessions);
   const activePrograms = clientPrograms().filter((program) => (program.status || "active") !== "mastered").length;
   const activeBehaviors = clientBehaviors().filter((behavior) => behavior.status !== "inactive").length;
 
   return [
     `S: ${preparedBy} completed a 97151 behavior identification assessment for ${client?.name || "the client"} on ${formatDate(assessmentDate)}. Activities included caregiver interview, direct and indirect assessment, review of records, data analysis, funder report update, and treatment planning. The review period covered ${formatDate(startDate)} through ${formatDate(endDate)}.`,
     "",
-    `O: The assessment included ${assessmentType} and ${standardizedType}. ${sessions.length} session${sessions.length === 1 ? "" : "s"} were reviewed. Average target independence during the review period was ${metrics.averageIndependence}%, with ${metrics.targetsReviewed} targets showing measurable data and ${metrics.totalBehaviorFrequency} total behavior incidents documented across tracked behaviors. Current treatment planning reflects ${activePrograms} active program${activePrograms === 1 ? "" : "s"} and ${activeBehaviors} active behavior${activeBehaviors === 1 ? "" : "s"}.`,
+    `O: The assessment included ${assessmentType} and ${standardizedType}. The review covered ${sessions.length} session record${sessions.length === 1 ? "" : "s"} and ${targetCount} distinct skill acquisition target${targetCount === 1 ? "" : "s"}. Current treatment planning reflects ${activePrograms} active program${activePrograms === 1 ? "" : "s"} and ${activeBehaviors} active behavior${activeBehaviors === 1 ? "" : "s"}.`,
     "",
     "A: Findings support the continued medical necessity of ABA services and indicate that goals, maintenance planning, and behavior targets should be updated based on current performance trends, caregiver report, and assessment findings.",
     "",
@@ -13230,7 +13230,7 @@ async function funderReportHtml(reportDocument) {
       th { background: #eef2f5; }
       img { max-width: 100%; height: auto; }
       .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: 11px; color: #5f6b76; }
-      .report-stat-grid, .report-detail-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+      .report-stat-grid, .report-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
       .report-detail-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .report-stat-grid div, .report-detail-grid div, .program-report-info { border: 1px solid #d6dde3; padding: 8px; }
       .report-stat-grid strong, .report-detail-grid strong { display: block; }
@@ -13300,21 +13300,17 @@ function filteredReportSessions() {
   ));
 }
 
-function funderReportMetrics(sessions) {
-  const targets = sessions.flatMap((session) => targetEntries(session).filter(isActualTargetEntry));
-  const percentCorrectTargets = targets.filter((target) => normalizeSkillDataCollectionType(target.dataCollectionType) === "percent_correct");
-  const averageIndependence = percentCorrectTargets.length
-    ? Math.round(percentCorrectTargets.reduce((sum, target) => sum + Number(target.independence || 0), 0) / percentCorrectTargets.length)
-    : 0;
-  const targetKeys = new Set(targets.map((target) => `${target.programId}:${target.targetId}`));
-  const totalBehaviorFrequency = sessions
-    .flatMap((session) => behaviorEntriesForSession(session))
-    .reduce((sum, behavior) => sum + Number(behavior.frequency || 0), 0);
-  return {
-    averageIndependence,
-    targetsReviewed: targetKeys.size,
-    totalBehaviorFrequency
-  };
+function reportTargetCount(sessions) {
+  const measured = new Set();
+  for (const session of sessions) {
+    for (const target of readSessionTargetEntries(session, { includeRepeated: true })) {
+      if (!target.programId || !isActualTargetEntry(target)) continue;
+      const type = skillGraphMeasurement(target);
+      if (!type || graphNumericValue(type === "frequency" ? target.frequency : target.independence) === null) continue;
+      measured.add(JSON.stringify([target.programId, target.targetId]));
+    }
+  }
+  return measured.size;
 }
 
 function renderMasteredTargetsSummary(startDate, endDate) {
@@ -15698,6 +15694,10 @@ function applySessionTargetFilter() {
 }
 
 function targetEntries(session) {
+  return readSessionTargetEntries(session);
+}
+
+function readSessionTargetEntries(session, { includeRepeated = false } = {}) {
   const structuredTargets = (session.programs || []).flatMap((program) => {
     if (Array.isArray(program.targets)) {
       return program.targets.map((target) => ({ ...target, programId: program.programId }));
@@ -15705,7 +15705,8 @@ function targetEntries(session) {
     return [{ ...program, targetId: program.targetId || program.programId }];
   });
   const actualTargets = structuredTargets.filter(isActualTargetEntry);
-  return actualTargets.length ? dedupeTargetEntries(structuredTargets) : recoverTargetsFromSoap(session.soapNote);
+  if (!actualTargets.length) return recoverTargetsFromSoap(session.soapNote);
+  return includeRepeated ? actualTargets : dedupeTargetEntries(structuredTargets);
 }
 
 function configuredTargetsForProgram(program) {

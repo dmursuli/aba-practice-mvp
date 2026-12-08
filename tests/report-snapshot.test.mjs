@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {sanitizeClinicalSnapshot,snapshotPhaseConfig,reportSnapshotDisclosure} from '../public/report-snapshot.js';
 import {buildFunderDraftRecord,hasMeaningfulFunderReportDraft,summarizeSkillAcquisitionReport} from '../public/report-utils.js';
+import {skillGraphMeasurement} from '../public/skill-graph-measurements.js';
+import {graphNumericValue} from '../public/graph-values.js';
 import {explicitParentTrainingGoalState,parentTrainingGoalMasteryDate,parentTrainingGoalKey,filterMasteredGoalsForPeriod,summarizeParentTrainingReport} from '../public/parent-training-report.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const extract=name=>app.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\{[\\s\\S]*?^}`, 'm'))[0];
@@ -73,9 +75,9 @@ test('report context reaches lazy, print, export and phase annotation paths with
 });
 
 test('regenerated report summary uses captured client identity while observations remain live',()=>{
-  const ctx=vm.createContext({currentClient:()=>({name:'Renamed live client'}),reportClinicalContext:()=>sanitizeClinicalSnapshot(raw),filteredReportSessions:()=>[{},{}],funderReportMetrics:()=>({averageIndependence:0})});
+  const ctx=vm.createContext({currentClient:()=>({name:'Renamed live client'}),reportClinicalContext:()=>sanitizeClinicalSnapshot(raw),filteredReportSessions:()=>[{},{}]});
   vm.runInContext(extract('buildReportProgressSummary'),ctx);
-  assert.match(ctx.buildReportProgressSummary(),/Captured client completed 2 documented sessions/);
+  assert.match(ctx.buildReportProgressSummary(),/Captured client includes 2 documented session records/);
   assert.doesNotMatch(ctx.buildReportProgressSummary(),/Renamed live client/);
 });
 
@@ -83,12 +85,12 @@ test('reopening restores narrative and produces stable preview after live client
   const snap=sanitizeClinicalSnapshot(raw);
   const draft={clinicalSnapshot:snap,startDate:'2026-01-01',endDate:'2026-09-30',medicalConcerns:'Saved narrative',skillAcquisitionSummary:'Saved skills',parentTrainingSummary:'Saved caregiver summary'};
   const client={id:'client',name:'Original live name',profile:{funderReport:draft}};
-  const elements=['startDate','endDate','background','medicalConcerns','skillAcquisitionSummary','parentTrainingSummary'].map(name=>({name,value:'',dataset:{}}));
+  const elements=['startDate','endDate','background','medicalConcerns','progressSummary','skillAcquisitionSummary','parentTrainingSummary'].map(name=>({name,value:'',dataset:{}}));
   let liveDefault='Original live default';
   const ctx=vm.createContext({currentClient:()=>client,reportForm:{elements},
     FormData:class {constructor(form){this.form=form;}get(name){return this.form.elements.find(f=>f.name===name)?.value||'';}},
     reportSnapshotDisclosure,hasMeaningfulFunderReportDraft,escapeHtml:String,formatDate:String,reportParagraph:String,
-    filteredReportSessions:()=>[],funderReportMetrics:()=>({averageIndependence:0,targetsReviewed:0,totalBehaviorFrequency:0}),
+    filteredReportSessions:()=>[],reportTargetCount:()=>0,
     sanitizeAssessmentDocumentRefs:()=>({assessmentGrid:[],standardizedAssessmentGrid:[]}),
     graphPhaseLineStoreForClient:()=>({'live-key':[{date:'2026-10-01'}]}),reportAssessmentDocumentRefsFromClient:()=>[],
     reportGraphPreferenceKeys:()=>[],state:{graphTrendVisibility:{}},fadePlanRows:{},serviceHourRows:{},
@@ -97,7 +99,7 @@ test('reopening restores narrative and produces stable preview after live client
     safeReportFilePreview:()=>'',renderParentTrainingProgressSummary:String,renderParentTrainingReportSummary:()=>'',
     renderDischargeCriteria:()=>'',renderFadePlanTable:()=>'',renderServiceHoursTable:()=>''});
   for(const name of ['defaultBackgroundInformation','defaultMedicalConcerns','defaultReasonForReferral','defaultImpactOfBehaviors','defaultFamilyStrengths','defaultInitialObservations','defaultInstructionalGoalsInfo','defaultGeneralizationMaintenance','defaultBarriersToTreatmentSummary','defaultRecommendations','defaultMedicalNecessity']) ctx[name]=()=>liveDefault;
-  vm.runInContext(['dateInputValue','reportClinicalContext','reportContextDisclosure','applyFunderReportDraft','buildFunderReportPreviewMarkup'].map(extract).join('\n'),ctx);
+  vm.runInContext(['dateInputValue','reportClinicalContext','reportContextDisclosure','applyFunderReportDraft','buildReportProgressSummary','buildFunderReportPreviewMarkup'].map(extract).join('\n'),ctx);
   ctx.applyFunderReportDraft(draft);
   const original=ctx.buildFunderReportPreviewMarkup();
   client.name='Changed live name';liveDefault='Changed live default';
@@ -113,4 +115,32 @@ test('reopening restores narrative and produces stable preview after live client
   const legacy=ctx.buildFunderReportPreviewMarkup();
   assert.match(legacy,/Legacy draft/);assert.match(legacy,/Changed live name/);assert.match(legacy,/Changed live default/);
   assert.equal(draft.clinicalSnapshot,undefined);
+
+  const generated = 'Across the reporting period, Synthetic client completed 2 documented sessions. Average skill independence was 45%. Behavior data were reviewed across tracked behaviors for treatment planning.';
+  const metadata = {draftStatus:'draft',generatedSectionAutofill:{progressSummary:generated}};
+  for (const [text, provenance, expected] of [
+    [generated, metadata, generated.replace(' Average skill independence was 45%.', '')],
+    [generated + ' Clinician interpretation.', metadata, generated + ' Clinician interpretation.'],
+    [generated, {}, generated],
+    [generated, {...metadata,draftStatus:'finalized'}, generated],
+    [generated, {generatedSectionAutofill:{progressSummary:generated}}, generated]
+  ]) {
+    const saved = {...draft, progressSummary:text, metadata:provenance};
+    ctx.applyFunderReportDraft(saved);
+    assert.equal(elements.find(field=>field.name==='progressSummary').value,expected);
+    assert.ok(ctx.buildFunderReportPreviewMarkup().includes(expected));
+    assert.equal(saved.progressSummary,text);
+  }
+});
+
+test('report-generated 97151 assessment describes review scope without pooled performance', () => {
+  const ctx = vm.createContext({currentClient:()=>({name:'Synthetic client'}), state:{currentUser:{}},
+    reportForm:{}, FormData:class {get(){return '';}}, dateInputValue:()=>'2026-12-01', formatDate:String,
+    filteredReportSessions:()=>[{targets:[{programId:'p',targetId:'a',independence:0},{programId:'p',targetId:'b',frequency:2,dataCollectionType:'frequency'}]}],
+    skillGraphMeasurement,graphNumericValue,
+    readSessionTargetEntries:session=>session.targets, clientPrograms:()=>[], clientBehaviors:()=>[], signatureBlock:()=>''});
+  vm.runInContext(['isActualTargetEntry','reportTargetCount','generate97151Note'].map(extract).join('\n'),ctx);
+  const note=ctx.generate97151Note();
+  assert.match(note,/2 distinct skill acquisition targets/);
+  assert.doesNotMatch(note,/average (?:skill |target )?independence|total behavior (?:frequency|incidents)/i);
 });
