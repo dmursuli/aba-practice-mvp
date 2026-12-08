@@ -6,7 +6,7 @@ import { clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAn
 import { graphScopeVisibility } from "./graph-ui.js";
 import { graphNumericValue } from "./graph-values.js";
 import { historicalProgramDates, buildSkillMeasurementChart, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
-import { behaviorGraphMeasurement, behaviorMeasurementGate, behaviorMeasurementLabel, drawBehaviorMeasurementChart, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
+import { behaviorObservationValues, behaviorMeasurementGate, behaviorMeasurementLabel, drawBehaviorMeasurementChart, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
 import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
 import { adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, isLegacyGeneratedParentTrainingSummary, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
 import { calculateRbtFidelity, setRbtFidelityResponse } from "./rbt-fidelity.js";
@@ -11384,7 +11384,7 @@ function openProgramGraphModal(programId, historicalOnly = false, selection = { 
   programGraphModalTitle.textContent = program.name;
   programGraphModalSubtitle.textContent = `${program.domain || "General"} · ${graphDisplayRangeLabel(range)}${chart.series.length ? ` - ${chart.series.length} target graph${chart.series.length === 1 ? "" : "s"}` : ""}`;
   programGraphModalCanvas.classList.remove("hidden");
-  programGraphModalCanvas.parentElement?.querySelector('[data-behavior-measurement-notice]')?.remove();
+  programGraphModalCanvas.parentElement?.querySelectorAll("[data-behavior-measurement-panel]").forEach(node => node.remove());
   programGraphModal.classList.remove("hidden");
   programGraphModal.setAttribute("aria-hidden", "false");
   programGraphModal.querySelector(".skill-measurement-controls")?.remove();
@@ -11430,21 +11430,7 @@ function openProgramGraphModal(programId, historicalOnly = false, selection = { 
 function buildBehaviorChart(behaviorId, sessions) {
   const behavior = clientBehaviors().find((item) => item.id === behaviorId);
   if (!behavior) return null;
-  const points = sessions.flatMap((session) => {
-    const entry = behaviorEntriesForSession(session).find((item) => item.behaviorId === behaviorId);
-    return entry ? [{ x: session.date, provider: graphObservationProvider(session, entry), y: graphNumericValue(entry.frequency), measurementType: behaviorGraphMeasurement(entry, session), phase: entry.phase || "intervention" }] : [];
-  });
-  return {
-    behavior,
-    series: [{
-      name: behavior.name,
-      meta: {
-        behaviorId: behavior.id,
-        status: behavior.status || "active"
-      },
-      points
-    }]
-  };
+  return { behavior, series: behaviorChartSeries(sessions, [behavior]) };
 }
 
 function latestSessionDate(sessions = []) {
@@ -11576,7 +11562,8 @@ function openBehaviorGraphModal(behaviorId) {
   const phaseConfig = graphPhaseConfig(graphKey, chart.series);
   delete programGraphModalCanvas.dataset.programChart;
   programGraphModalTitle.textContent = chart.behavior.name;
-  programGraphModalSubtitle.textContent = `Behavior reduction - ${behaviorMeasurementLabel(behaviorMeasurementGate(chart.series).type)}`;
+  const measurement = behaviorMeasurementGate(chart.series).type;
+  programGraphModalSubtitle.textContent = measurement ? `Behavior reduction - ${behaviorMeasurementLabel(measurement)}` : "Behavior reduction";
   programGraphModal.querySelector(".skill-measurement-controls")?.remove();
   programGraphModal.classList.remove("hidden");
   programGraphModal.setAttribute("aria-hidden", "false");
@@ -14235,18 +14222,29 @@ function renderSkillDataManagerMarkup(chart) {
 }
 
 function renderBehaviorDataManagerMarkup(chart) {
-  const rows = chart.series.flatMap((series) => series.points.map((point) => ({
-    label: series.name,
-    date: point.x,
-    valueLabel: `${point.y ?? "Unavailable"} — ${behaviorMeasurementLabel(point.measurementType)}`,
-    deleteDataset: [
-      'data-delete-behavior-point="true"',
-      `data-session-id="${escapeHtml(point.sessionId)}"`,
-      `data-behavior-id="${escapeHtml(point.behaviorId)}"`,
-      `data-point-label="${escapeHtml(series.name)}"`,
-      `data-point-date="${escapeHtml(point.x)}"`
-    ].join(" ")
-  }))).sort((a, b) => b.date.localeCompare(a.date));
+  // The existing delete action addresses a behavior within a session.
+  const bySession = new Map();
+  for (const series of chart.series) {
+    for (const point of series.points) {
+      const value = `${point.y ?? "Unavailable"} — ${behaviorMeasurementLabel(point.measurementType)}`;
+      const row = bySession.get(point.sessionId);
+      if (row) {
+        row.valueLabel += `, ${value}`;
+        continue;
+      }
+      bySession.set(point.sessionId, {
+        label: series.name, date: point.x, valueLabel: value,
+        deleteDataset: [
+          'data-delete-behavior-point="true"',
+          `data-session-id="${escapeHtml(point.sessionId)}"`,
+          `data-behavior-id="${escapeHtml(point.behaviorId)}"`,
+          `data-point-label="${escapeHtml(series.name)}"`,
+          `data-point-date="${escapeHtml(point.x)}"`
+        ].join(" ")
+      });
+    }
+  }
+  const rows = [...bySession.values()].sort((a, b) => b.date.localeCompare(a.date));
   if (!rows.length) return "";
   const managerId = `behavior:${chart.series[0]?.meta?.behaviorId || chart.series[0]?.name || "behavior"}`;
   state.graphDataManagerRows[managerId] = rows;
@@ -14401,19 +14399,17 @@ function behaviorChartSeries(sessions, behaviors = clientBehaviors()) {
       behaviorId: behavior.id,
       status: behavior.status || "active"
     },
-    points: sessions.flatMap((session) => {
-      const target = behaviorEntriesForSession(session).find((item) => item.behaviorId === behavior.id);
-      return target ? [{
+    points: sessions.flatMap(session => (session.behaviors || [])
+      .filter(entry => entry.behaviorId === behavior.id)
+      .flatMap(entry => behaviorObservationValues(entry, session).map(measurement => ({
+        ...measurement,
         x: session.date,
-        y: graphNumericValue(target.frequency),
-        measurementType: behaviorGraphMeasurement(target, session),
-        provider: graphObservationProvider(session, target),
-        phase: target.phase || "intervention",
+        provider: graphObservationProvider(session, entry),
+        phase: entry.phase || "intervention",
         sessionId: session.id,
         behaviorId: behavior.id,
-        note: target.note || session.notes || ""
-      }] : [];
-    })
+        note: entry.note || session.notes || ""
+      })))).sort((a, b) => a.x.localeCompare(b.x))
   })).filter((series) => series.points.length);
 }
 

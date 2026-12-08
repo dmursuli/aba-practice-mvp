@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {graphNumericValue} from '../public/graph-values.js';
 import {graphObservationProvider} from '../public/charts.js';
-import {behaviorGraphMeasurement,behaviorMeasurementGate} from '../public/behavior-graph-measurements.js';
+import {behaviorObservationValues,behaviorMeasurementGate} from '../public/behavior-graph-measurements.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const server=readFileSync(new URL('../server.js',import.meta.url),'utf8');
 const extract=name=>app.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\{[\\s\\S]*?^}`, 'm'))[0];
@@ -12,7 +12,7 @@ function fixture(status='active',confirm=true) {
   let catalog=[{id:'stable',name:'Leaving seat',status}];
   const saves=[], confirmations=[], rows=[];
   const retired={open:false};
-  const context=vm.createContext({structuredClone,graphNumericValue,graphObservationProvider,behaviorGraphMeasurement,
+  const context=vm.createContext({structuredClone,graphNumericValue,graphObservationProvider,behaviorObservationValues,
     escapeHtml:String,planMessage:{textContent:''},planReview:{querySelector:()=>retired},
     window:{prompt:()=> ' LEAVING SEAT ',confirm:message=>{confirmations.push(message);return confirm;}},
     currentPlanDraft:()=>({programs:[],behaviors:structuredClone(catalog)}),

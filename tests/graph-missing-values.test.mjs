@@ -6,7 +6,7 @@ import { buildParentTrainingChartModels } from '../public/parent-training-graphs
 import { graphNumericValue } from '../public/graph-values.js';
 import { skillObservationValue, normalizeSkillDataCollectionType } from '../public/session-utils.js';
 import { buildSkillMeasurementChart } from '../public/skill-graph-measurements.js';
-import { behaviorGraphMeasurement } from '../public/behavior-graph-measurements.js';
+import { behaviorObservationValues } from '../public/behavior-graph-measurements.js';
 import { graphObservationProvider, drawLineChart, buildMovingAveragePoints, buildGraphAnalysis, buildClinicalGraphModel } from '../public/charts.js';
 
 const unavailable = [null, undefined, '', ' \t\n', 'not a number', NaN, Infinity, -Infinity, 'Infinity', false, [], {}];
@@ -41,7 +41,7 @@ test('graph builders retain unavailable dates as gaps and preserve zero and inpu
   const app=readSource('app.js');
   const names=['skillChartInputs','skillChartFromInputs','buildProgramSkillChart','behaviorChartSeries','buildBehaviorChart'];
   const context=vm.createContext({graphObservationProvider,graphNumericValue,skillObservationValue,normalizeSkillDataCollectionType,
-    buildSkillMeasurementChart, behaviorGraphMeasurement, state:{activeClientId:'synthetic',skillGraphMeasurements:{}},
+    buildSkillMeasurementChart, behaviorObservationValues, state:{activeClientId:'synthetic',skillGraphMeasurements:{}},
     configuredTargetsForProgram:()=>[{id:'target',name:'Target'}],
     targetEntries:s=>s.programs.flatMap(p=>p.targets.map(t=>({...t,programId:p.programId}))),
     isActualTargetEntry:t=>t.targetId!==t.programId,

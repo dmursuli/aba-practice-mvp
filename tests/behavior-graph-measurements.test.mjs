@@ -2,9 +2,9 @@ import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright';
-import {behaviorGraphMeasurement, behaviorMeasurementGate, buildBehaviorMeasurementAnalysis} from '../public/behavior-graph-measurements.js';
+import {behaviorGraphMeasurement, behaviorObservationValues, behaviorMeasurementGate, buildBehaviorMeasurementAnalysis} from '../public/behavior-graph-measurements.js';
 
-const labels={frequency:'Frequency',percentage:'Percentage',duration:'Duration (unit unspecified)',rate:'Rate (denominator unspecified)'};
+const labels={frequency:'Frequency',percentage:'Percentage',duration:'Duration (unit unspecified)',rate:'Rate (denominator unspecified)',intensity:'Intensity (scale unspecified)'};
 const series=(types,values=types.map((_,i)=>i*10))=>[{name:'Synthetic',meta:{behaviorId:'b'},points:types.map((measurementType,i)=>({x:`2026-04-${String(i+1).padStart(2,'0')}`,measurementType,y:values[i]}))}];
 
 test('behavior classification honors metadata, conflicts, and import provenance without plan inference',()=>{
@@ -24,6 +24,22 @@ test('behavior classification honors metadata, conflicts, and import provenance 
   ]) assert.equal(behaviorGraphMeasurement(entry),null);
   assert.equal(behaviorGraphMeasurement({frequency:1},{source:'historical_import'}),null);
   assert.equal(behaviorGraphMeasurement({frequency:1},{historicalImport:{batchId:'batch'}}),null);
+});
+
+test('legacy frequency spelling and observation-level evidence preserve zeros without assigning imported units by default',()=>{
+  for (const alias of [' Frequency ', 'COUNT', 'Occurrences', 'Event-count', 'Frequency (Count)']) {
+    assert.equal(behaviorGraphMeasurement({historicalImportMeasurementType:alias,measurementType:'frequency'}),'frequency');
+  }
+  assert.equal(behaviorGraphMeasurement({historicalImportMeasurementType:'count',dataCollectionType:'Value'}),'frequency');
+  assert.equal(behaviorGraphMeasurement({historicalImportMeasurementType:'Value',frequency:1}),null);
+  const imported={source:'historical_import'};
+  const values=(row,session)=>behaviorObservationValues(row,session).map(point=>[point.measurementType,point.y]);
+  assert.deepEqual(values({frequency:0, duration:'2', intensity:3}),[['frequency',0],['duration',2],['intensity',3]]);
+  assert.deepEqual(values({occurrences:'0'},imported),[['frequency',0]]);
+  assert.deepEqual(values({duration:4},imported),[['duration',4]]);
+  assert.deepEqual(values({frequency:'0'},imported),[[null,0]]);
+  assert.deepEqual(values({frequency:9,historicalImportMeasurementType:'rate',measurementType:'frequency'},imported),[[null,9]]);
+  assert.deepEqual(values({frequency:null, intensity:'low'}),[['frequency',null]]);
 });
 
 test('homogeneous types preserve numeric values, scaling, phases and averaging formulas',()=>{
@@ -123,7 +139,7 @@ async function fixture(t) {
 }
 const records=types=>types.map((type,i)=>({id:`s${i}`,date:`2026-04-${String(i+1).padStart(2,'0')}`,behaviors:[{behaviorId:'b',frequency:i*20,historicalImportMeasurementType:type}]}));
 
-test('real behavior renderers use unit labels and scales; mixed/ambiguous graphs have nonnumeric states',async t=>{
+test('behavior detail and overview draw separate axes for incompatible measures and isolated points for unknown units',async t=>{
   const page=await fixture(t);
   for(const [type,label] of Object.entries(labels)) {
     await page.evaluate(data=>render(data),records([type,type]));
@@ -134,26 +150,27 @@ test('real behavior renderers use unit labels and scales; mixed/ambiguous graphs
     assert.equal(rendered.state.series[0].points[0].y,0);
     assert.match(await page.locator('#charts [data-graph-analysis]').textContent(),new RegExp(label.replace(/[()]/g,'\\$&')));
   }
-  for(const types of [['frequency','percentage'],['frequency','duration'],['rate','duration'],['unknown','unknown']]) {
+  for(const types of [['frequency','percentage'],['frequency','duration'],['rate','duration'],['frequency','rate','duration','percentage','intensity'],['unknown','unknown']]) {
     await page.evaluate(data=>render(data),records(types));
     for(const selector of ['#charts','#overview']) {
-      assert.equal(await page.locator(`${selector} canvas`).isVisible(),false);
-      assert.match(await page.locator(`${selector} [data-behavior-measurement-notice]`).textContent(),/different measurement|unclear or conflicting/);
-      const rendered=await page.locator(`${selector} canvas`).evaluate(canvas=>canvas.__clinicalGraphRenderState);
-      assert.deepEqual(rendered.series,[]);
-      assert.equal(rendered.options.showTrendLine,false);
+      const plots=await page.locator(`${selector} canvas:visible`).evaluateAll(nodes=>nodes.map(node=>node.__clinicalGraphRenderState));
+      assert.deepEqual(plots.map(p=>p.options.yLabel),types.map(type=>labels[type] || 'Measurement unspecified'));
+      assert.deepEqual(plots.map(p=>p.series[0].points.map(point=>point.y)),types.map((_,i)=>[i*20]));
+      if(types[0]==='unknown') assert.ok(plots.every(p=>!p.options.showTrendLine));
     }
+    const notices=(await page.locator('#charts').innerText()).match(/different measurement types|unclear or conflicting/g);
+    assert.equal(notices?.length,1);
     assert.equal(await page.locator('#charts [data-graph-analysis]').count(),0);
   }
 });
 
-test('overview blocks different homogeneous behaviors; Analyze all data is gated independently of visible range',async t=>{
+test('overview separates different homogeneous behaviors; Analyze all data is gated independently of visible range',async t=>{
   const page=await fixture(t);
   const data=records(['frequency','percentage']);
   data[1].behaviors[0].behaviorId='c';
   await page.evaluate(data=>render(data),data);
   assert.equal(await page.locator('#charts canvas:visible').count(),2);
-  assert.equal(await page.locator('#overview canvas').isVisible(),false);
+  assert.equal(await page.locator('#overview canvas:visible').count(),2);
   const mixed=records(['frequency','percentage']);
   await page.evaluate(data=>render([data[0]],data),mixed);
   assert.equal(await page.locator('#charts canvas').isVisible(),true);
@@ -180,6 +197,28 @@ test('snapshot behavior report uses retired catalog names and captured phases wi
     assert.equal(state.options.treatmentPhaseLine.date,'2026-04-03');
   }
   await page.evaluate(data=>renderSnapshot(data),records(['frequency','percentage']));
-  assert.equal(await page.locator('#charts canvas').isVisible(),false);
-  assert.equal(await page.locator('#overview canvas').isVisible(),false);
+  assert.equal(await page.locator('#charts canvas:visible').count(),2);
+  assert.equal(await page.locator('#overview canvas:visible').count(),2);
+});
+
+test('out-of-order imported rows and same-session repeats retain dates, phase and target identity in both views',async t=>{
+  const page=await fixture(t);
+  const data=records([' Frequency ','COUNT','Occurrences']).reverse();
+  for (const session of data) session.source='historical_import';
+  data[2].behaviors[0].phase='baseline';
+  data[0].behaviors.push({behaviorId:'b',measurementType:'rate',frequency:0});
+  data[1].behaviors.push({behaviorId:'b',count:7});
+  const expected=[['Frequency',[[0,'baseline'],[20,'intervention'],[7,'intervention'],[40,'intervention']]],
+    ['Rate (denominator unspecified)',[[0,'intervention']]]];
+  for(const render of ['render','renderSnapshot']){
+    await page.evaluate(([render,data])=>window[render](data),[render,data]);
+    for(const selector of ['#charts','#overview']){
+      const plots=await page.locator(selector+' canvas').evaluateAll(nodes=>nodes.map(node=>{
+        const {options,series}=node.__clinicalGraphRenderState;
+        return [options.yLabel,series[0].points.map(p=>[p.y,p.phase]),options.treatmentPhaseLine.date];
+      }));
+      assert.deepEqual(plots.map(p=>p.slice(0,2)),expected);
+      assert.ok(plots.every(p=>p[2]===(render==='render'?'2026-04-02':'2026-04-03')));
+    }
+  }
 });
