@@ -6709,6 +6709,7 @@ function sanitizeFunderReport(payload) {
       parentTrainingGoalIds: stringArray(payload.includedContent?.parentTrainingGoalIds)
     },
     settings: {
+      excludedGraphs: stringArray(payload.settings?.excludedGraphs),
       graphPreferences: booleanMap(payload.settings?.graphPreferences),
       displaySettings: {
         compactGraphAnalysis: payload.settings?.displaySettings?.compactGraphAnalysis !== false

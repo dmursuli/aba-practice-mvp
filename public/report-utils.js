@@ -721,6 +721,7 @@ export function buildFunderDraftRecord({
   fadePlanRows = [],
   serviceHours = [],
   graphPreferences = {},
+  excludedGraphs,
   includedContent = {},
   displaySettings = {},
   editedGraphAnalysis = {},
@@ -757,6 +758,7 @@ export function buildFunderDraftRecord({
       parentTrainingGoalIds: Array.isArray(includedContent.parentTrainingGoalIds) ? includedContent.parentTrainingGoalIds : []
     },
     settings: {
+      excludedGraphs: [...(excludedGraphs ?? existingDraft.settings?.excludedGraphs ?? [])].sort(),
       graphPreferences: sortObjectKeys(graphPreferences),
       displaySettings: sortObjectKeys(displaySettings)
     },

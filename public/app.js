@@ -1,3 +1,4 @@
+import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
 import { buildParentTrainingChartModels, firstParentObservations } from "./parent-training-graphs.js";
 import { authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
 import { sanitizeClinicalSnapshot, snapshotPhaseConfig, reportSnapshotDisclosure } from "./report-snapshot.js";
@@ -158,6 +159,7 @@ const state = {
     session: {}
   },
   reportDraftClientId: "",
+  reportExcludedGraphs: new Set(),
   reportDraftSavedSnapshot: "",
   reportDraftDirty: false,
   reportAssessmentDocuments: {
@@ -1359,6 +1361,14 @@ function bindEvents() {
   reportPreview?.addEventListener("click", handleGraphPhaseLineClick);
   reportPreview?.addEventListener("submit", handleGraphPhaseLineSubmit);
   reportPreview?.addEventListener("toggle", handleReportPreviewToggle, true);
+  document.querySelector("#report-graph-picker").addEventListener("toggle", event => {
+    if (!event.target.open) return;
+    const sessions = filteredReportSessions().slice().reverse();
+    const context = reportClinicalContext();
+    for (const spec of reportChartSpecs()) {
+      renderReportChartSection(reportPreview.querySelector(spec.selector), sessions, spec.kind, context);
+    }
+  });
   reportForm.addEventListener("submit", handleGenerateFunderReport);
   reportForm.addEventListener("input", handleReportDraftInput);
   reportForm.addEventListener("change", handleReportFormChange);
@@ -2106,6 +2116,7 @@ function defaultReportDateRange() {
 function resetFunderReportForm() {
   if (!reportForm) return;
   reportForm.reset();
+  state.reportExcludedGraphs.clear();
   state.reportAssessmentDocuments = sanitizeAssessmentDocumentRefs({});
   syncGraphPhaseLineState();
   const range = defaultReportDateRange();
@@ -9830,6 +9841,26 @@ function handleReportDraftInput() {
 }
 
 async function handleReportFormChange(event) {
+  const checkbox = event.target.closest?.("[data-report-graph-choice]");
+  if (checkbox) {
+    if (!canEditClinical()) return;
+    const key = checkbox.dataset.reportGraphChoice;
+    const [start, end] = JSON.parse(key);
+    if (start !== reportForm.elements.startDate.value || end !== reportForm.elements.endDate.value) return;
+    if (checkbox.checked) state.reportExcludedGraphs.delete(key);
+    else state.reportExcludedGraphs.add(key);
+    markReportDraftDirty();
+    const kind = checkbox.closest("[data-graph-choices]").dataset.graphChoices;
+    const sessions = filteredReportSessions().slice().reverse();
+    for (const spec of reportChartSpecs()) {
+      if (spec.kind !== kind && !(kind === "behavior-details" && spec.kind === "behavior-overview")) continue;
+      const container = reportPreview.querySelector(spec.selector);
+      container.dataset.reportChartRendered = "false";
+      renderReportChartSection(container, sessions, spec.kind, reportClinicalContext());
+    }
+    reportForm.querySelector(`[data-report-graph-choice="${CSS.escape(key)}"]`)?.focus();
+    return;
+  }
   const fileField = event?.target?.name;
   if (fileField === "assessmentGrid" || fileField === "standardizedAssessmentGrid") {
     await handleReportAssessmentUpload(event.target);
@@ -10018,6 +10049,7 @@ function currentFunderReportDraft() {
     generatedSectionAutofill,
     fadePlanRows: readFadePlanRows(),
     serviceHours: readServiceHourRows(),
+    excludedGraphs: [...state.reportExcludedGraphs],
     graphPreferences: sanitizeTrendVisibilityMap(state.graphTrendVisibility, reportGraphPreferenceKeys(context)),
     includedContent: currentReportIncludedContent(context),
     displaySettings: {
@@ -10034,6 +10066,7 @@ function applyFunderReportDraft(draft = {}) {
   if (!reportForm) return;
   const rows = Array.isArray(draft.fadePlanRows) ? draft.fadePlanRows : [];
   const serviceRows = Array.isArray(draft.serviceHours) ? draft.serviceHours : [];
+  state.reportExcludedGraphs = new Set(draft.settings?.excludedGraphs || []);
   const graphPreferences = draft.settings?.graphPreferences || {};
   const generatedSectionAutofill = draft.metadata?.generatedSectionAutofill || {};
   const restoredAssessmentDocuments = sanitizeAssessmentDocumentRefs(draft.assessmentDocuments || {});
@@ -13484,6 +13517,7 @@ function reportChartSpecs() {
 
 function drawFunderReportCharts(sessions, { force = false } = {}) {
   const context = reportClinicalContext();
+  const renderImmediately = force || document.querySelector("#report-graph-picker")?.open;
   state.reportChartObserver?.disconnect?.();
   state.reportChartObserver = null;
   reportChartSpecs().forEach((spec) => {
@@ -13491,13 +13525,13 @@ function drawFunderReportCharts(sessions, { force = false } = {}) {
     if (!container) return;
     container.dataset.reportChartKind = spec.kind;
     container.dataset.reportChartRendered = "false";
-    if (force) {
+    if (renderImmediately) {
       renderReportChartSection(container, sessions, spec.kind, context);
       return;
     }
     container.innerHTML = `<article class="chart-panel report-chart-placeholder"><p class="muted">Loading ${escapeHtml(spec.label.toLowerCase())} when visible...</p></article>`;
   });
-  if (force) return;
+  if (renderImmediately) return;
   if (!("IntersectionObserver" in window)) {
     reportChartSpecs().forEach((spec) => {
       const container = reportPreview.querySelector(spec.selector);
@@ -13524,13 +13558,9 @@ function renderReportChartSection(container, sessions, kind, context = null) {
   container.dataset.reportChartRendered = "true";
   if (kind === "skills") {
     drawSkillChartSet(sessions, container, "report-program-chart", true, context);
-    return;
-  }
-  if (kind === "behavior-overview") {
+  } else if (kind === "behavior-overview") {
     renderReportBehaviorOverviewChart(container, sessions, context);
-    return;
-  }
-  if (kind === "behavior-details") {
+  } else if (kind === "behavior-details") {
     const allBehaviorSeries = behaviorChartSeries(currentSessions().slice().reverse(), context?.behaviors);
     drawBehaviorChartSet(sessions, container, "report-behavior-chart", {
       range: {
@@ -13542,14 +13572,22 @@ function renderReportChartSection(container, sessions, kind, context = null) {
       context,
       visibleBehaviorIds: (context?.behaviors || clientBehaviors()).map((behavior) => behavior.id)
     });
-    return;
-  }
-  if (kind === "parent-training") {
+  } else if (kind === "parent-training") {
     drawParentTrainingChartSet(sessions, container, "report-parent-training-chart", {
       readOnly: true, context,
       reportField: "parentTrainingSummary",
       emptyMessage: "No parent training graph data were collected during this reporting period."
     });
+  }
+  const period = [reportForm.elements.startDate.value, reportForm.elements.endDate.value];
+  const choices = applyReportGraphInclusion(container, kind, period, state.reportExcludedGraphs, renderReportGraphAnalysisMarkup);
+  const list = reportForm.querySelector(`[data-graph-choices="${kind}"]`);
+  if (list) {
+    list.innerHTML = [...choices].map(([key, label]) => `
+      <label><input type="checkbox" data-report-graph-choice="${escapeHtml(key)}"
+        ${state.reportExcludedGraphs.has(key) ? "" : "checked"} ${canEditClinical() ? "" : "disabled"}> ${escapeHtml(label)}</label>
+    `).join("");
+    list.parentElement.hidden = !choices.size;
   }
 }
 
@@ -14403,6 +14441,7 @@ function behaviorChartSeries(sessions, behaviors = clientBehaviors()) {
       .filter(entry => entry.behaviorId === behavior.id)
       .flatMap(entry => behaviorObservationValues(entry, session).map(measurement => ({
         ...measurement,
+        ...(!measurement.measurementType && { observationId: entry.observationId || entry.historicalImportRowId || entry.id }),
         x: session.date,
         provider: graphObservationProvider(session, entry),
         phase: entry.phase || "intervention",

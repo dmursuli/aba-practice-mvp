@@ -825,6 +825,17 @@ button:focus-visible {
   margin-bottom: 12px;
 }
 
+#report-graph-picker label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+
+#report-graph-picker input[type="checkbox"] {
+  width: auto;
+}
+
 .fade-plan-editor {
   display: grid;
   gap: 10px;
