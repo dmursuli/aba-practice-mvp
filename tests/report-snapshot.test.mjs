@@ -4,8 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {sanitizeClinicalSnapshot,snapshotPhaseConfig,reportSnapshotDisclosure} from '../public/report-snapshot.js';
 import {buildFunderDraftRecord,hasMeaningfulFunderReportDraft,summarizeSkillAcquisitionReport} from '../public/report-utils.js';
-import {skillGraphMeasurement} from '../public/skill-graph-measurements.js';
-import {graphNumericValue} from '../public/graph-values.js';
+import {skillIntroductionDates,skillObservationValue} from '../public/skill-graph-measurements.js';
 import {explicitParentTrainingGoalState,parentTrainingGoalMasteryDate,parentTrainingGoalKey,filterMasteredGoalsForPeriod,summarizeParentTrainingReport} from '../public/parent-training-report.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const extract=name=>app.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\{[\\s\\S]*?^}`, 'm'))[0];
@@ -136,8 +135,8 @@ test('reopening restores narrative and produces stable preview after live client
 test('report-generated 97151 assessment describes review scope without pooled performance', () => {
   const ctx = vm.createContext({currentClient:()=>({name:'Synthetic client'}), state:{currentUser:{}},
     reportForm:{}, FormData:class {get(){return '';}}, dateInputValue:()=>'2026-12-01', formatDate:String,
-    filteredReportSessions:()=>[{targets:[{programId:'p',targetId:'a',independence:0},{programId:'p',targetId:'b',frequency:2,dataCollectionType:'frequency'}]}],
-    skillGraphMeasurement,graphNumericValue,
+    filteredReportSessions:()=>[{targets:[{programId:'p',targetId:'a',independence:0,trials:5},{programId:'p',targetId:'b',frequency:2,dataCollectionType:'frequency'}]}],
+    skillIntroductionDates,skillObservationValue,
     readSessionTargetEntries:session=>session.targets, clientPrograms:()=>[], clientBehaviors:()=>[], signatureBlock:()=>''});
   vm.runInContext(['isActualTargetEntry','reportTargetCount','generate97151Note'].map(extract).join('\n'),ctx);
   const note=ctx.generate97151Note();

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { buildParentTrainingChartModels } from '../public/parent-training-graphs.js';
 import { graphNumericValue } from '../public/graph-values.js';
 import { skillObservationValue, normalizeSkillDataCollectionType } from '../public/session-utils.js';
-import { buildSkillMeasurementChart } from '../public/skill-graph-measurements.js';
+import { skillIntroductionDates, buildSkillMeasurementChart } from '../public/skill-graph-measurements.js';
 import { behaviorObservationValues } from '../public/behavior-graph-measurements.js';
 import { graphObservationProvider, drawLineChart, buildMovingAveragePoints, buildGraphAnalysis, buildClinicalGraphModel } from '../public/charts.js';
 
@@ -29,7 +29,7 @@ test('skill graph values preserve zero counts and zero percent with actual trial
   for (const value of [0,'0']) {
     assert.equal(skillObservationValue({dataCollectionType:'frequency',frequency:value}),0);
     assert.equal(skillObservationValue({dataCollectionType:'percent_correct',independence:value,trials:5,correct:0}),0);
-    assert.equal(skillObservationValue({historicalImportMeasurementType:'percentage',independence:value}),0);
+    assert.equal(skillObservationValue({historicalImportMeasurementType:'percentage',independence:value,trials:5}),0);
   }
   for (const value of unavailable) {
     assert.equal(skillObservationValue({dataCollectionType:'frequency',frequency:value}),null);
@@ -37,10 +37,10 @@ test('skill graph values preserve zero counts and zero percent with actual trial
   }
 });
 
-test('graph builders retain unavailable dates as gaps and preserve zero and input records', () => {
+test('skill builders omit unavailable rows and other graphs retain their existing gaps', () => {
   const app=readSource('app.js');
   const names=['skillChartInputs','skillChartFromInputs','buildProgramSkillChart','behaviorChartSeries','buildBehaviorChart'];
-  const context=vm.createContext({graphObservationProvider,graphNumericValue,skillObservationValue,normalizeSkillDataCollectionType,
+  const context=vm.createContext({skillIntroductionDates,currentClient:()=>({}),graphObservationProvider,graphNumericValue,skillObservationValue,normalizeSkillDataCollectionType,
     buildSkillMeasurementChart, behaviorObservationValues, state:{activeClientId:'synthetic',skillGraphMeasurements:{}},
     configuredTargetsForProgram:()=>[{id:'target',name:'Target'}],
     targetEntries:s=>s.programs.flatMap(p=>p.targets.map(t=>({...t,programId:p.programId}))),
@@ -53,16 +53,17 @@ test('graph builders retain unavailable dates as gaps and preserve zero and inpu
   const values=[0,'0',...unavailable];
   const sessions=values.map((value,i)=>({id:`session-${i}`,date:`2026-01-${String(i+1).padStart(2,'0')}`,serviceType:'parent-training',
     therapist:'Recorded Collector', historicalImport:i===1?{batchId:'synthetic-import'}:undefined,
-    programs:[{programId:'program',targets:[{targetId:'target',independence:value,correct:0,trials:5}]}],
+    programs:[{programId:'program',targets:[{targetId:'target',independence:value,trials:5}]}],
     behaviors:[{behaviorId:'behavior',frequency:value}],
     parentGoals:[{goalName:'Goal',targetName:'Target',fidelity:value,opportunities:5,independent:0}]
   }));
   context.currentSessions=()=>sessions;
   const before=structuredClone(sessions);
   const charts=[context.buildProgramSkillChart({id:'program'},sessions), {series:context.behaviorChartSeries(sessions)}, context.buildBehaviorChart('behavior',sessions), ...buildParentTrainingChartModels(sessions)];
-  for (const chart of charts) {
-    assert.deepEqual(Array.from(chart.series[0].points,p=>p.y),[0,0,...unavailable.map(()=>null)]);
-    assert.equal(chart.series[0].points.length,sessions.length);
+  for (const [index, chart] of charts.entries()) {
+    const expected = index === 0 ? [0,0] : [0,0,...unavailable.map(()=>null)];
+    assert.deepEqual(Array.from(chart.series[0].points,p=>p.y),expected);
+    assert.equal(chart.series[0].points.length,expected.length);
     assert.equal(chart.series[0].points[0].provider,'Recorded Collector');
     assert.equal(chart.series[0].points[1].provider,null);
   }

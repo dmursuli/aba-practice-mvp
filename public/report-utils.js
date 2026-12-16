@@ -258,89 +258,6 @@ function firstChangeDate(planChangeLog = [], predicate = () => false) {
     .sort((a, b) => a.localeCompare(b))[0] || "";
 }
 
-function targetEntriesFromSession(session = {}) {
-  return (session.programs || []).flatMap((program) => {
-    if (Array.isArray(program.targets)) {
-      return program.targets.map((target) => ({ ...target, programId: program.programId }));
-    }
-    return [{ ...program, targetId: program.targetId || program.programId }];
-  }).filter((target) => target.targetId && target.targetId !== target.programId);
-}
-
-function inferTargetMasteryDateFromSessions({
-  sessions = [],
-  programId = "",
-  targetId = "",
-  masteryCriteria = {}
-} = {}) {
-  const consecutiveSessions = Math.max(1, Number(masteryCriteria.consecutiveSessions || 2));
-  const thresholdPercent = Number(masteryCriteria.thresholdPercent || 90);
-  const qualifying = (sessions || [])
-    .filter((session) => (session.serviceType || "97153") === "97153")
-    .map((session) => {
-      const date = normalizeDateOnly(session?.date);
-      if (!date) return null;
-      const entry = targetEntriesFromSession(session).find((target) => (
-        sanitizeText(target.programId) === sanitizeText(programId)
-        && sanitizeText(target.targetId) === sanitizeText(targetId)
-      ));
-      if (!entry) return null;
-      return {
-        session: { ...session, date },
-        entry
-      };
-    })
-    .filter(Boolean)
-    .sort((a, b) => {
-      const aValue = `${a.session.date}T${a.session.startTime || "00:00"}`;
-      const bValue = `${b.session.date}T${b.session.startTime || "00:00"}`;
-      return aValue.localeCompare(bValue);
-    });
-
-  for (let start = 0; start <= qualifying.length - consecutiveSessions; start += 1) {
-    const window = qualifying.slice(start, start + consecutiveSessions);
-    if (window.every(({ entry }) => Number(entry.independence || 0) >= thresholdPercent)) {
-      return window[window.length - 1]?.session?.date || "";
-    }
-  }
-  return "";
-}
-
-function resolveTargetMasteryDate({
-  target = {},
-  program = {},
-  planChangeLog = [],
-  sessions = [],
-  masteryCriteria = {}
-} = {}) {
-  return explicitMasteryDate(target)
-    || firstChangeDate(planChangeLog, (change) => (
-      change?.type === "target-status-changed"
-      && change?.toStatus === "mastered"
-      && sanitizeText(change.targetId) === sanitizeText(target?.id)
-      && sanitizeText(change.programId) === sanitizeText(program?.id)
-    ))
-    || firstChangeDate(planChangeLog, (change) => (
-      change?.type === "program-status-changed"
-      && change?.toStatus === "mastered"
-      && sanitizeText(change.programId) === sanitizeText(program?.id)
-    ))
-    || inferTargetMasteryDateFromSessions({
-      sessions,
-      programId: program?.id,
-      targetId: target?.id,
-      masteryCriteria
-    });
-}
-
-function latestDate(values = []) {
-  return values.map(normalizeDateOnly).filter(Boolean).sort((a, b) => b.localeCompare(a))[0] || "";
-}
-
-function earliestDate(values = []) {
-  return values.map(normalizeDateOnly).filter(Boolean).sort((a, b) => a.localeCompare(b))[0] || "";
-}
-
 export function skillAcquisitionGoalIdentity(goal = {}) {
   return sanitizeText(goal.programId || goal.goalId)
     || [
@@ -351,7 +268,7 @@ export function skillAcquisitionGoalIdentity(goal = {}) {
 }
 
 export function skillAcquisitionTargetIdentity(target = {}) {
-  return sanitizeText(target.targetId)
+  return (target.programId && target.targetId ? JSON.stringify([sanitizeText(target.programId), sanitizeText(target.targetId)]) : sanitizeText(target.targetId))
     || [
       normalizedKeyPart(target.domain),
       normalizedKeyPart(target.programName),
@@ -362,15 +279,11 @@ export function skillAcquisitionTargetIdentity(target = {}) {
 export function summarizeSkillAcquisitionReport({
   programs = [],
   planChangeLog = [],
-  sessions = [],
-  masteryCriteria = {},
   startDate = "",
   endDate = ""
 } = {}) {
   const goalMap = new Map();
   const goalChangeMap = new Map();
-  const currentProgramMap = new Map();
-  const targetEntriesByProgram = new Map();
   const targetStatusMap = {
     mastered: new Map(),
     paused: new Map(),
@@ -396,18 +309,11 @@ export function summarizeSkillAcquisitionReport({
     };
     const goalKey = skillAcquisitionGoalIdentity(programEntry);
     goalMap.set(goalKey, programEntry);
-    if (programEntry.programId) currentProgramMap.set(programEntry.programId, programEntry);
-    const programTargetEntries = [];
     (program?.targets || []).forEach((target) => {
       const targetStatus = normalizeSkillStatus(target?.status || "active");
-      const effectiveStatus = programStatus === "mastered" && targetStatus !== "paused"
-        ? "mastered"
-        : programStatus === "paused" && targetStatus !== "mastered"
-          ? "paused"
-          : targetStatus;
-      const masteredDate = effectiveStatus === "mastered"
-        ? resolveTargetMasteryDate({ target, program, planChangeLog, sessions, masteryCriteria })
-        : "";
+      const masteredDate = targetStatus === "mastered" ? explicitMasteryDate(target) || firstChangeDate(planChangeLog, change =>
+        change?.type === "target-status-changed" && change.toStatus === "mastered"
+        && change.programId === program.id && change.targetId === target.id) : "";
       const targetEntry = {
         targetId: sanitizeText(target?.id),
         targetName: sanitizeText(target?.name),
@@ -415,13 +321,11 @@ export function summarizeSkillAcquisitionReport({
         programName: sanitizeText(program?.name),
         domain: sanitizeText(program?.domain || "General"),
         objective: sanitizeText(program?.objective),
-        status: effectiveStatus,
+        status: targetStatus,
         masteredDate
       };
-      programTargetEntries.push(targetEntry);
-      targetStatusMap[effectiveStatus]?.set(skillAcquisitionTargetIdentity(targetEntry), targetEntry);
+      targetStatusMap[targetStatus]?.set(skillAcquisitionTargetIdentity(targetEntry), targetEntry);
     });
-    targetEntriesByProgram.set(programEntry.programId, programTargetEntries);
   });
 
   (planChangeLog || [])
@@ -453,44 +357,9 @@ export function summarizeSkillAcquisitionReport({
 
   goalMap.forEach((goal, key) => {
     if (goalChangeMap.has(key)) return;
-    const programTargets = targetEntriesByProgram.get(goal.programId) || [];
-    const requiredTargets = programTargets.filter((target) => target.status !== "paused");
-    const masteredRequiredTargets = requiredTargets.filter((target) => target.status === "mastered");
-    const explicitGoalDate = normalizeDateOnly(goal.masteredDate);
-    const allRequiredTargetsMastered = Boolean(requiredTargets.length)
-      && requiredTargets.length === masteredRequiredTargets.length;
-    const allRequiredTargetDates = masteredRequiredTargets.map((target) => target.masteredDate).filter(Boolean);
-    const finalRequiredTargetDate = allRequiredTargetsMastered && allRequiredTargetDates.length === masteredRequiredTargets.length
-      ? latestDate(allRequiredTargetDates)
-      : "";
-    const goalMasteryDate = explicitGoalDate || finalRequiredTargetDate;
-    if (goal.status === "mastered" && isDateInRange(goalMasteryDate, startDate, endDate)) {
-      goalChangeMap.set(key, {
-        ...goal,
-        masteredDate: goalMasteryDate,
-        assumption: explicitGoalDate ? "" : "all-targets-mastered-fallback"
-      });
+    if (goal.status === "mastered" && isDateInRange(goal.masteredDate, startDate, endDate)) {
+      goalChangeMap.set(key, goal);
     }
-  });
-
-  const fallbackGoalTargetDates = masteredTargetsDuringPeriod.reduce((map, target) => {
-    const programId = sanitizeText(target.programId);
-    if (!programId) return map;
-    if (!map.has(programId)) map.set(programId, []);
-    map.get(programId).push(target.masteredDate);
-    return map;
-  }, new Map());
-  fallbackGoalTargetDates.forEach((dates, programId) => {
-    const currentGoal = currentProgramMap.get(programId);
-    if (!currentGoal) return;
-    const entry = {
-      ...currentGoal,
-      masteredDate: earliestDate(dates),
-      status: currentGoal.status || "active",
-      assumption: "target-mastery-fallback"
-    };
-    const key = skillAcquisitionGoalIdentity(entry);
-    if (!goalChangeMap.has(key)) goalChangeMap.set(key, entry);
   });
 
   const masteredGoalsDuringPeriod = [...goalChangeMap.values()]

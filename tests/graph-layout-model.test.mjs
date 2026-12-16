@@ -75,7 +75,7 @@ test('behavior keeps calendar spacing and measurement gates; skill keeps shared 
  const b=layout(behavior.series,{graphType:'behavior'});
  const dates=series[0].points.map(p=>p.x);
  assert.deepEqual(b.dateXPositions,buildChartLayout(dates,64,720,null,[],'calendar').dateXPositions);
- const skill=buildSkillMeasurementChart({id:'p'},[{id:'a',name:'A'}],series[0].points.map(p=>({...p,targetId:'a',independence:p.y,dataCollectionType:'percent_correct'})));
+ const skill=buildSkillMeasurementChart({id:'p'},[{id:'a',name:'A'}],series[0].points.map(p=>({...p,targetId:'a',trials:10,independence:p.y,dataCollectionType:'percent_correct'})));
  const a=layout(skill.series);assert.equal(a.dateXPositions[1]-a.dateXPositions[0],a.dateXPositions[2]-a.dateXPositions[1]);
  assert.equal(buildGraphAnalysis(skill.series).analyses[0].currentLevel,null);
 });

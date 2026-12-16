@@ -19,7 +19,7 @@ export function sanitizeClinicalSnapshot(value) {
     behaviors:list(value.behaviors).map(behavior=>fields(behavior,['id','name','status'])),
     caregiverGoals:list(value.caregiverGoals).map(goal=>({...fields(goal,['id','parentTrainingGoalId','goalId','targetId','goalName','targetName','domain','trainingFocus','status',...dates]),...Object.fromEntries(['active','mastered'].filter(key=>typeof goal[key]==='boolean').map(key=>[key,goal[key]]))})),
     masteryCriteria:Object.fromEntries(['thresholdPercent','consecutiveSessions','stagnantConsecutiveSessions','stagnantMinimumGain'].flatMap(key=>Number.isFinite(value.masteryCriteria?.[key])?[[key,value.masteryCriteria[key]]]:[])),
-    planChangeLog:list(value.planChangeLog).filter(change=>['program-status-changed','target-status-changed'].includes(change?.type)).map(change=>fields(change,['id','date','type','programId','programName','targetId','targetName','domain','fromStatus','toStatus','objective'])),
+    planChangeLog:list(value.planChangeLog).filter(change=>['program-status-changed','target-status-changed','target-added','target-introduced'].includes(change?.type)).map(change=>fields(change,['id','date','type','programId','programName','targetId','targetName','domain','fromStatus','toStatus','objective'])),
     phases:Object.fromEntries(Object.entries(value.phases || {}).map(([key,config])=>[key,{
       treatmentPhaseLine:config?.treatmentPhaseLine?marker(config.treatmentPhaseLine):null,
       phaseMarkers:list(config?.phaseMarkers).map(marker)

@@ -120,3 +120,22 @@ test('discard requires authentication and races safely with completion',async()=
   const db=JSON.parse(await readFile(process.env.DB_PATH,'utf8'));
   assert.equal(db.sessions.length,store.drafts[0].status==='completed'?1:0);
 });
+
+test('completed skill sessions preserve listed targets, missing outcomes and evidence-backed zeros', async () => {
+  const cookie = await login();
+  const cases = [
+    [{trials:0,correct:0,incorrect:0,independence:0}, null], // legacy form submission
+    [{trials:5}, null],
+    [{trials:5,correct:0,incorrect:0}, null], // only the opportunity count was edited
+    [{trials:5,correct:0,incorrect:5}, 0],
+    [{trials:5,independence:0}, 0]
+  ];
+  for (const [observation, expected] of cases) {
+    const session = completePayload();
+    session.programs[0].targets = [{targetId:'t1', ...observation}];
+    const result = await request('/api/sessions', {method:'POST',cookie,body:session});
+    assert.equal(result.response.status,201);
+    const stored = JSON.parse(await readFile(process.env.DB_PATH,'utf8'));
+    assert.equal(stored.sessions[0].programs[0].targets[0].independence,expected);
+  }
+});

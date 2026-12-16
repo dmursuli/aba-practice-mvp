@@ -66,7 +66,7 @@ async function resetDb() {
     programs: [{ programId: "program-1", targets: [{ targetId: "none", independence: 100 }] }]
   });
   sessions.push({id:"orphan-session",clientId:"client-1",date:"2026-01-03",programs:[
-    {programId:"archived-program",programName:"Archived program",targets:[{targetId:"orphan",targetName:"Historical target",independence:0}]}
+    {programId:"archived-program",programName:"Archived program",targets:[{targetId:"orphan",targetName:"Historical target",independence:0,trials:5}]}
   ]});
   await writeFile(dbPath, `${JSON.stringify({
     clients: [

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {applyProgramClinicalAction,initializeNewProgramPhases,hasProgramBaseline,programPhaseRecords,BASELINE_REQUIRED} from '../lib/program-phase-workflow.mjs';
 import {programPhaseAt,buildGraphAnalysis} from '../public/charts.js';
-import {buildSkillMeasurementChart} from '../public/skill-graph-measurements.js';
+import {skillIntroductionDates, buildSkillMeasurementChart} from '../public/skill-graph-measurements.js';
 import {planChangesFor97155Session,summarize97155TargetChanges,format97155TargetChangeSummary} from '../public/soap.js';
 import {sanitizeCustomPhaseLines} from '../public/report-utils.js';
 import {sanitizeClinicalSnapshot} from '../public/report-snapshot.js';
@@ -146,7 +146,7 @@ test('actual graph builder retains every same-target probe and later targets hav
  client.programs[0].targets.push({id:'b',name:'B'});
  act('save-observation',{targetId:'b',value:60},'50');act('save-observation',{targetId:'a',value:70},'51');
  const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const ctx=vm.createContext({buildSkillMeasurementChart,configuredTargetsForProgram:p=>p.targets,graphObservationProvider:()=>actor.name,isActualTargetEntry:p=>!!p.targetId,state:{activeClientId:'c',skillGraphMeasurements:{}}});
+ const ctx=vm.createContext({skillIntroductionDates,currentClient:()=>client,buildSkillMeasurementChart,configuredTargetsForProgram:p=>p.targets,graphObservationProvider:()=>actor.name,isActualTargetEntry:p=>!!p.targetId,state:{activeClientId:'c',skillGraphMeasurements:{}}});
  for (const name of ['skillChartInputs','skillChartFromInputs','buildProgramSkillChart']) vm.runInContext(app.match(new RegExp('^function '+name+'\\([^\\n]*\\{[\\s\\S]*?^}', 'm'))[0],ctx);
  const chart=ctx.buildProgramSkillChart(client.programs[0],db.sessions);
  const analyses=buildGraphAnalysis(chart.series,{phaseMarkers:programPhaseRecords(client,'p')}).analyses;

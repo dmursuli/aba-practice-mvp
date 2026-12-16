@@ -122,16 +122,27 @@ test("admin can import a historical skill batch and roll it back", async () => {
           phase: "baseline",
           setting: "home",
           notes: "Backfilled from paper graph"
-        }
+        },
+        {date:"2026-01-16",dataType:"skill",value:0},
+        {date:"2026-01-17",dataType:"skill",value:0,denominator:5},
+        {date:"2026-01-18",dataType:"skill",value:" "}
       ]
     }
   });
   assert.equal(importResult.response.status, 201);
-  assert.equal(importResult.json.results.created, 1);
+  assert.equal(importResult.json.results.created, 3);
+  assert.equal(importResult.json.results.invalid, 1);
 
   const dataResult = await request("/api/data?includeSessions=visible", { cookie });
   assert.equal(dataResult.response.status, 200);
-  assert.equal(dataResult.json.sessions.length, 1);
+  assert.equal(dataResult.json.sessions.length, 3);
+  const persisted = dataResult.json.sessions.map(session => {
+    const row = session.programs[0].targets[0];
+    return [session.date, row.independence, row.trials, row.correct, row.incorrect];
+  }).sort();
+  assert.deepEqual(persisted, [
+    ["2026-01-15",80,10,null,null], ["2026-01-16",0,null,null,null], ["2026-01-17",0,5,null,null]
+  ]);
   assert.equal(dataResult.json.sessions[0].source, "historical_import");
   assert.equal(dataResult.json.historicalImportBatches.length, 1);
   assert.equal(dataResult.json.sessions[0].programs[0].targets[0].targetId, "target-1");

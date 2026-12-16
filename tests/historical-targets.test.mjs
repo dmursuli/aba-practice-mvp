@@ -6,13 +6,13 @@ import {historicalTargetInventory} from '../lib/historical-targets.mjs';
 import {buildTargetReviewSummary} from '../lib/target-review.mjs';
 import {applyProgramClinicalAction,programPhaseRecords} from '../lib/program-phase-workflow.mjs';
 import {clinicalPhaseOf,programPhaseAt} from '../public/charts.js';
-import {buildSkillMeasurementChart} from '../public/skill-graph-measurements.js';
+import {skillIntroductionDates, buildSkillMeasurementChart} from '../public/skill-graph-measurements.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const extract=name=>app.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\{[\\s\\S]*?^}`, 'm'))[0];
 function fixture(){
  const client={id:'c',programs:[{id:'p',name:'Configured program',targets:[{id:'active',name:'Shared name',status:'active'}]}],profile:{},planChangeLog:[]};
  const session=(id,date)=>({id,clientId:'c',date,serviceType:'97153',programs:[
-  {programId:'p',targets:[{targetId:'active',independence:90},{targetId:'old',targetName:'Shared name',independence:0}]},
+  {programId:'p',targets:[{targetId:'active',independence:90},{targetId:'old',targetName:'Shared name',independence:0,trials:5}]},
   {programId:'removed',programName:'Original program',targets:[{targetId:'old',targetName:'Removed target',independence:60}]}
  ]});
  const sessions=[session('s1','2026-01-01'),session('s2','2026-01-02')];
@@ -74,7 +74,7 @@ test('historical UI exposes read-only names, graph access and program controls w
 });
 test('existing shared chart builder can graph an inventory program without restoring it to the plan',()=>{
  const {client,sessions}=fixture();const historical=historicalTargetInventory(client,sessions)[1];
- const sandbox={configuredTargetsForProgram:p=>p.targets,buildSkillMeasurementChart,graphObservationProvider:()=>'',
+ const sandbox={skillIntroductionDates,currentClient:()=>client,configuredTargetsForProgram:p=>p.targets,buildSkillMeasurementChart,graphObservationProvider:()=>'',
   targetEntries:s=>s.programs.flatMap(p=>p.targets.map(t=>({...t,programId:p.programId}))),isActualTargetEntry:t=>Boolean(t.targetId),
   state:{activeClientId:'c',skillGraphMeasurements:{}}};
  vm.createContext(sandbox);vm.runInContext(['skillChartInputs','skillChartFromInputs','buildProgramSkillChart'].map(extract).join('\n'),sandbox);

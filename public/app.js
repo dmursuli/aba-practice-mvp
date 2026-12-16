@@ -6,7 +6,7 @@ import { recordParentPhaseDecision, recordProgramClinicalAction, discardSessionD
 import { clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
 import { graphScopeVisibility } from "./graph-ui.js";
 import { graphNumericValue } from "./graph-values.js";
-import { historicalProgramDates, buildSkillMeasurementChart, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
+import { historicalProgramDates, buildSkillMeasurementChart, recoverSkillEntries, skillIntroductionDates, skillObservationValue, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
 import { behaviorObservationValues, behaviorMeasurementGate, behaviorMeasurementLabel, drawBehaviorMeasurementChart, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
 import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
 import { adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, isLegacyGeneratedParentTrainingSummary, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
@@ -1629,7 +1629,7 @@ async function handleHistoricalImportCsvSelected(event) {
   if (!file) return;
   historicalImportMessage.textContent = "";
   try {
-    const parsedRows = parseHistoricalImportCsv(await file.text());
+    const parsedRows = parseHistoricalImportCsv(await file.text(), currentHistoricalImportDataType());
     if (!parsedRows.length) {
       historicalImportMessage.textContent = "That CSV file did not include any import rows.";
       return;
@@ -1638,7 +1638,7 @@ async function handleHistoricalImportCsvSelected(event) {
       id: crypto.randomUUID(),
       rowNumber: row.__rowNumber,
       date: row.date || "",
-      value: row.value || "",
+      value: row.value ?? "",
       denominator: row.denominator || "",
       phase: row.phase || "",
       setting: row.setting || currentClient()?.defaultSetting || "",
@@ -2259,8 +2259,8 @@ function addProgramRow(programId = "", targetId = "", values = {}) {
   row.dataset.lastTargetId = row.querySelector('[data-field="targetId"]').value || "";
   row.querySelector('[data-field="trials"]').value = values.trials ?? 0;
   row.querySelector('[data-field="correct"]').value = values.correct ?? 0;
-  row.querySelector('[data-field="incorrect"]').value = values.incorrect ?? Math.max((values.trials ?? 0) - (values.correct ?? 0), 0);
-  row.querySelector('[data-field="frequency"]').value = values.frequency ?? 0;
+  row.querySelector('[data-field="incorrect"]').value = values.incorrect ?? (values.correct != null && values.trials != null ? Math.max(values.trials - values.correct, 0) : 0);
+  row.querySelector('[data-field="frequency"]').value = values.frequency ?? "";
   row.querySelector('[data-field="promptLevel"]').value = values.promptLevel || "independent";
   row.querySelector('[data-field="phase"]').value = values.phase || "intervention";
   row.querySelector("[data-remove]").addEventListener("click", () => {
@@ -2270,6 +2270,10 @@ function addProgramRow(programId = "", targetId = "", values = {}) {
     saveSessionDraft({ immediate:true,forceStart:true });
   });
   row.responseHistory = [];
+  row.querySelector("[data-record-zero]").addEventListener("click", () => {
+    row.querySelector('[data-field="frequency"]').value = "0";
+    changeSkillFrequency(row, 0);
+  });
   row.querySelectorAll("[data-record-response]").forEach((button) => {
     button.addEventListener("click", () => recordSkillResponse(row, button.dataset.recordResponse, Number(button.dataset.responseStep || 1)));
   });
@@ -2286,7 +2290,6 @@ function addProgramRow(programId = "", targetId = "", values = {}) {
   programList.append(row);
   sortSessionProgramRows();
   syncSkillCollectionMode(row, values.dataCollectionType);
-  syncTrialBalance(row);
   updateProgramIndependence(row);
   if (!suppressRefresh) renderDomainTabs();
   refreshTargetAvailability();
@@ -2620,15 +2623,15 @@ function applyParentGoalFilter() {
 }
 
 function updateProgramIndependence(row) {
-  const correct = Number(row.querySelector('[data-field="correct"]').value || 0);
-  const incorrect = Number(row.querySelector('[data-field="incorrect"]').value || 0);
-  const trials = Number(row.querySelector('[data-field="trials"]').value || 0);
-  const denominator = trials || correct + incorrect;
-  const independence = denominator > 0 ? Math.round((correct / denominator) * 100) : 0;
-  row.querySelector("[data-independence]").textContent = `${independence}%`;
-  row.querySelector("[data-correct-summary]").textContent = String(correct);
-  row.querySelector("[data-incorrect-summary]").textContent = String(incorrect);
-  row.querySelector("[data-trials-summary]").textContent = String(denominator);
+  const correct = row.querySelector('[data-field="correct"]').value;
+  const incorrect = row.querySelector('[data-field="incorrect"]').value;
+  const trials = row.querySelector('[data-field="trials"]').value;
+  const value = skillObservationValue({ correct, incorrect, trials }, "percent_correct");
+  row.querySelector("[data-independence]").textContent = value !== null ? `${value}%`
+    : Number(trials) === 0 && !Number(correct) && !Number(incorrect) ? "No opportunities" : "Unmeasured";
+  row.querySelector("[data-correct-summary]").textContent = correct;
+  row.querySelector("[data-incorrect-summary]").textContent = incorrect;
+  row.querySelector("[data-trials-summary]").textContent = trials;
   row.querySelectorAll('[data-record-response="correct"][data-response-step="-1"]').forEach((button) => {
     button.disabled = correct <= 0;
   });
@@ -2645,8 +2648,9 @@ function syncSkillCollectionMode(row, savedType = "") {
   row.querySelector("[data-percent-collection]").classList.toggle("hidden", dataCollectionType !== "percent_correct");
   row.querySelector("[data-frequency-collection]").classList.toggle("hidden", dataCollectionType !== "frequency");
   const frequency = Math.max(0, Number(row.querySelector('[data-field="frequency"]').value || 0));
-  row.querySelector("[data-frequency-summary]").textContent = String(frequency);
+  row.querySelector("[data-frequency-summary]").textContent = row.querySelector('[data-field="frequency"]').value || "Unmeasured";
   row.querySelector('[data-frequency-step="-1"]').disabled = frequency <= 0;
+  row.querySelector("[data-record-zero]").hidden = row.querySelector('[data-field="frequency"]').value !== "";
   row.responseHistory = [];
   row.querySelector("[data-undo-response]").disabled = true;
   updateProgramIndependence(row);
@@ -2690,6 +2694,7 @@ function changeSkillFrequency(row, step) {
   field.value = String(frequency);
   row.querySelector("[data-frequency-summary]").textContent = String(frequency);
   row.querySelector('[data-frequency-step="-1"]').disabled = frequency <= 0;
+  row.querySelector("[data-record-zero]").hidden = row.querySelector('[data-field="frequency"]').value !== "";
   saveSessionDraft({ immediate:true,forceStart:true });
 }
 
@@ -2709,6 +2714,7 @@ function changeBehaviorFrequency(row, step) {
 }
 
 function syncTrialBalance(row, sourceField = "") {
+  if (!["correct", "incorrect"].includes(sourceField) || row.querySelector(`[data-field="${sourceField}"]`).value === "") return;
   const trialsField = row.querySelector('[data-field="trials"]');
   const correctField = row.querySelector('[data-field="correct"]');
   const incorrectField = row.querySelector('[data-field="incorrect"]');
@@ -2744,7 +2750,7 @@ async function handleSubmit(event) {
     const draft = await flushDurableSessionDraft();
     if (!draft || state.sessionDraftConflict) throw new Error("The in-progress session could not be saved. Try again before finishing.");
     const payload = buildSessionPayload();
-    payload.soapNote = generateSoapNote(payload, lookups());
+    payload.soapNote = generateSoapNote(payload, lookups(), currentClient());
     const completed = await completeSessionDraft(draft.id,draft.revision,payload);
     const saved = completed.session;
     state.selectedSessionId = saved.id;
@@ -3619,7 +3625,7 @@ function hasMeaningfulSessionDraft(draft) {
 
   const meaningfulProgramRows = (draft.programs || []).some((row) => {
     if (normalizeSkillDataCollectionType(row.dataCollectionType) === "frequency") {
-      return Number(row.frequency || 0) > 0
+      return row.frequency != null && row.frequency !== ""
         || String(row.promptLevel || "independent") !== "independent"
         || String(row.phase || "intervention") !== "intervention";
     }
@@ -3925,15 +3931,14 @@ function normalizeTarget(target) {
       programId: target.programId,
       targetId: target.targetId,
       dataCollectionType,
-      frequency: Math.max(0, Math.floor(Number(target.frequency || 0))),
+      frequency: graphNumericValue(target.frequency),
       promptLevel: target.promptLevel,
       phase: target.phase === "baseline" ? "baseline" : "intervention"
     };
   }
-  const trials = Number(target.trials || 0);
-  const correct = Number(target.correct || 0);
-  const incorrect = Number(target.incorrect || 0);
-  const denominator = trials || correct + incorrect;
+  const trials = graphNumericValue(target.trials);
+  const correct = graphNumericValue(target.correct);
+  const incorrect = graphNumericValue(target.incorrect);
   return {
     programId: target.programId,
     targetId: target.targetId,
@@ -3943,7 +3948,7 @@ function normalizeTarget(target) {
     incorrect,
     promptLevel: target.promptLevel,
     phase: target.phase === "baseline" ? "baseline" : "intervention",
-    independence: denominator > 0 ? Math.round((correct / denominator) * 100) : 0
+    independence: skillObservationValue({ trials, correct, incorrect }, "percent_correct")
   };
 }
 
@@ -4100,7 +4105,9 @@ function populateHistoricalImportMeasurementSelect() {
 function skillImportOptions() {
   return clientPrograms().flatMap((program) => (
     (program.targets || []).map((target) => ({
-      id: target.id,
+      id: JSON.stringify([program.id, target.id]),
+      targetId: target.id,
+      programId: program.id,
       domain: program.domain || "General",
       goal: program.name,
       target: target.name,
@@ -4188,7 +4195,7 @@ function blankHistoricalImportRow(dataType = currentHistoricalImportDataType()) 
     id: crypto.randomUUID(),
     date: today,
     value: "",
-    denominator: dataType === "behavior" ? "" : "10",
+    denominator: dataType === "caregiver_training" ? "10" : "",
     phase: "",
     setting: client?.defaultSetting || "",
     notes: ""
@@ -4209,7 +4216,7 @@ function renderHistoricalImportRows() {
   historicalImportRows.innerHTML = state.historicalImportRows.map((row) => `
     <tr data-historical-row="${escapeHtml(row.id)}">
       <td><input type="date" data-import-field="date" value="${escapeHtml(row.date || "")}"></td>
-      <td><input type="number" min="0" step="0.01" data-import-field="value" value="${escapeHtml(row.value || "")}" placeholder="${escapeHtml(measurementLabel)}"></td>
+      <td><input type="number" min="0" step="0.01" data-import-field="value" value="${escapeHtml(row.value ?? "")}" placeholder="${escapeHtml(measurementLabel)}"></td>
       <td>
         <strong>${escapeHtml(measurementLabel)}</strong>
         ${dataType === "behavior" ? "" : `<input type="number" min="1" step="1" data-import-field="denominator" value="${escapeHtml(row.denominator || "")}" placeholder="Denominator">`}
@@ -4240,7 +4247,8 @@ function historicalImportRowsToPayload() {
         domain: reference?.domain || "",
         goal: reference?.goal || "",
         target: reference?.target || "",
-        targetId: reference?.id || "",
+        programId: reference?.programId || "",
+        targetId: reference?.targetId || "",
         measurementType,
         value: row.value,
         denominator: row.denominator,
@@ -10212,8 +10220,6 @@ function skillAcquisitionReportModel(startDate, endDate, context = reportClinica
   return summarizeSkillAcquisitionReport({
     programs: context?.programs || clientPrograms(),
     planChangeLog: context?.planChangeLog || currentClient()?.planChangeLog || [],
-    sessions: currentSessions(),
-    masteryCriteria: context?.masteryCriteria || currentMasteryCriteria(),
     startDate,
     endDate
   });
@@ -10222,7 +10228,11 @@ function skillAcquisitionReportModel(startDate, endDate, context = reportClinica
 function syncSkillAcquisitionSummaryField(force = false) {
   if (!reportForm) return;
   const model = skillAcquisitionReportModel(reportForm.elements.startDate.value, reportForm.elements.endDate.value);
-  setGeneratedReportField("skillAcquisitionSummary", buildEditableSkillAcquisitionSummary(model), force);
+  const draft = currentClient()?.profile?.funderReport;
+  const field = reportForm.elements.skillAcquisitionSummary;
+  const previous = draft?.metadata?.generatedSectionAutofill?.skillAcquisitionSummary;
+  const generated = previous && field.value === previous && draft.skillAcquisitionSummary === previous;
+  setGeneratedReportField("skillAcquisitionSummary", buildEditableSkillAcquisitionSummary(model), force || generated);
 }
 
 function buildFunderReportPreviewMarkup() {
@@ -10241,7 +10251,7 @@ function buildFunderReportPreviewMarkup() {
       </div>
       <div class="report-stat-grid">
         <div><strong>${sessions.length}</strong><span>Sessions reviewed</span></div>
-        <div><strong>${reportTargetCount(sessions)}</strong><span>Targets with data</span></div>
+        <div><strong>${reportTargetCount(sessions, context)}</strong><span>Targets with data</span></div>
       </div>
       <section>
         <h3>Background Information</h3>
@@ -10938,7 +10948,7 @@ function renderPlanDomainTabs(domains) {
 
 function renderHistoricalPhaseControls(program) {
   if (state.historicalPhaseProgramId !== program.id) return `<button type="button" class="secondary-button" data-program-clinical-action="review-history" data-program-id="${escapeHtml(program.id)}">Classify historical data</button>`;
-  const dates = program.historicalDates || historicalProgramDates(program.id, currentSessions());
+  const dates = program.historicalDates || historicalProgramDates(program.id, currentSessions(), currentClient());
   if (!dates.length) return '<p class="muted">No eligible recorded observations exist for this program.</p>';
   return `<div class="historical-phase-controls">
     <p><strong>Historical phase not established</strong></p>
@@ -12676,9 +12686,11 @@ function renderHistory() {
           ? ((session.parentGoals || []).map((goal) => `${goal.targetName} ${goal.fidelity}%`).join(", ")
             || "No parent-training goal data recorded")
           : (targetEntries(session)
-            .map((target) => normalizeSkillDataCollectionType(target.dataCollectionType) === "frequency"
-              ? `${lookups().targetName(target.programId, target.targetId)} Frequency ${Number(target.frequency || 0)}`
-              : `${lookups().targetName(target.programId, target.targetId)} ${target.independence}%`)
+            .map(target => {
+              const value = skillObservationValue(target, undefined, session);
+              const label = value === null ? "Unmeasured" : skillGraphMeasurement(target) === "frequency" ? `Frequency ${value}` : `${value}%`;
+              return `${escapeHtml(lookups().targetName(target.programId, target.targetId))} ${label}`;
+            })
             .join(", ") || "No target data recorded");
         return `
           <div class="history-item ${active}">
@@ -13320,14 +13332,16 @@ function filteredReportSessions() {
   ));
 }
 
-function reportTargetCount(sessions) {
+function reportTargetCount(sessions, context = null) {
+  const programs = context?.programs || clientPrograms();
+  const dates = skillIntroductionDates(programs, context?.planChangeLog || currentClient()?.planChangeLog);
   const measured = new Set();
   for (const session of sessions) {
-    for (const target of readSessionTargetEntries(session, { includeRepeated: true })) {
+    for (const target of readSessionTargetEntries(session, { includeRepeated: true, programs })) {
       if (!target.programId || !isActualTargetEntry(target)) continue;
-      const type = skillGraphMeasurement(target);
-      if (!type || graphNumericValue(type === "frequency" ? target.frequency : target.independence) === null) continue;
-      measured.add(JSON.stringify([target.programId, target.targetId]));
+      const key = JSON.stringify([target.programId, target.targetId]);
+      if (session.date < dates.get(key) || skillObservationValue(target, undefined, session) === null) continue;
+      measured.add(key);
     }
   }
   return measured.size;
@@ -14016,20 +14030,24 @@ function buildSkillChartsByDomain(sessions) {
 }
 
 function skillChartInputs(programs, sessions, context = null) {
+  const dates = skillIntroductionDates(programs, context?.planChangeLog || currentClient()?.planChangeLog);
   const inputs = new Map();
   for (const program of programs) {
     const targets = context ? program.targets || [] : configuredTargetsForProgram(program);
     inputs.set(program.id, { program, targets, targetIds: new Set(targets.map(target => target.id)), observations: [] });
   }
   for (const session of sessions) {
+    const observationContext = { date: session.date, clinicalDataOnly: session.clinicalDataOnly, source: session.source,
+      historicalImport: Boolean(session.historicalImport) };
     const entries = session.clinicalDataOnly
       ? (session.programs || []).flatMap(group => (group.targets || []).map(entry => ({ ...entry, programId: group.programId })))
-      : targetEntries(session);
+      : targetEntries(session, context?.programs);
     for (const entry of entries) {
       const input = inputs.get(entry.programId);
       if (!input || !input.targetIds.has(entry.targetId) || !isActualTargetEntry(entry)) continue;
       input.observations.push({
-        ...entry, provider: graphObservationProvider(session, entry), x: session.date,
+        ...entry, introducedOn: dates.size ? dates.get(JSON.stringify([entry.programId, entry.targetId])) : undefined,
+        observationContext, provider: graphObservationProvider(session, entry), x: session.date,
         sessionId: session.id, note: session.notes || ""
       });
     }
@@ -14051,8 +14069,9 @@ function skillChartSettings(chart) {
 }
 
 function renderSkillMeasurementControl(chart) {
-  const notice = chart.ambiguousCount
-    ? `<p class="muted" role="status">${chart.ambiguousCount} observation(s) excluded from graph and analysis because their measurement type is unclear or conflicting.</p>` : "";
+  const exclusions = Object.entries(chart.exclusions);
+  const count = exclusions.reduce((sum, [, value]) => sum + value, 0);
+  const notice = count ? `<p class="muted" role="status">${count} observation(s) excluded from graph and analysis. ${exclusions.map(([reason, value]) => `${reason} (${value})`).join(", ")}.</p>` : "";
   if (chart.measurementTypes.length < 2) return notice;
   return `<label class="skill-measurement-picker">Measurement
     <select data-skill-measurement="${escapeHtml(chart.program.id)}">
@@ -14355,7 +14374,7 @@ function renderGraphDomainTabs(groups, redraw) {
 function drawSkillChartSet(sessions, container, chartAttribute, includeProgramInfo = false, context = null) {
   const inputs = skillChartInputs(context?.programs || clientPrograms(), sessions, context);
   const charts = Array.from(inputs.values(), skillChartFromInputs)
-    .filter(chart => chart.series.length || chart.ambiguousCount);
+    .filter(chart => chart.series.length || Object.keys(chart.exclusions).length);
 
   if (!charts.length) {
     container.innerHTML = `
@@ -14634,7 +14653,7 @@ function soapEntryRecord(entry) {
 function soapEntryNote(entry) {
   if (!entry) return "";
   if (entry.type === "session") {
-    return entry.session?.soapNote || generateSoapNote(entry.session, lookups());
+    return entry.session?.soapNote || generateSoapNote(entry.session, lookups(), currentClient());
   }
   return entry.note || entry.record?.note || "";
 }
@@ -15728,11 +15747,11 @@ function applySessionTargetFilter() {
   });
 }
 
-function targetEntries(session) {
-  return readSessionTargetEntries(session);
+function targetEntries(session, programs) {
+  return readSessionTargetEntries(session, { programs });
 }
 
-function readSessionTargetEntries(session, { includeRepeated = false } = {}) {
+function readSessionTargetEntries(session, { includeRepeated = false, programs } = {}) {
   const structuredTargets = (session.programs || []).flatMap((program) => {
     if (Array.isArray(program.targets)) {
       return program.targets.map((target) => ({ ...target, programId: program.programId }));
@@ -15740,39 +15759,23 @@ function readSessionTargetEntries(session, { includeRepeated = false } = {}) {
     return [{ ...program, targetId: program.targetId || program.programId }];
   });
   const actualTargets = structuredTargets.filter(isActualTargetEntry);
-  if (!actualTargets.length) return recoverTargetsFromSoap(session.soapNote);
-  return includeRepeated ? actualTargets : dedupeTargetEntries(structuredTargets);
+  if (!actualTargets.length) return recoverSkillEntries(session.soapNote, programs || clientPrograms());
+  if (includeRepeated || session.clinicalDataOnly || session.source === "historical_import" || actualTargets.length < 2) return actualTargets;
+  const byTarget = new Map();
+  for (const entry of actualTargets) {
+    const key = JSON.stringify([entry.programId, entry.targetId, skillGraphMeasurement(entry)]);
+    const prior = byTarget.get(key);
+    if (!prior || skillObservationValue(prior, undefined, session) === null) byTarget.set(key, entry);
+  }
+  return [...byTarget.values()];
 }
 
 function configuredTargetsForProgram(program) {
-  return (program.targets || []).map((target) => ({ id: target.id, name: target.name }));
+  return program.targets || [];
 }
 
 function isActualTargetEntry(target) {
   return target.targetId && target.targetId !== target.programId;
-}
-
-function recoverTargetsFromSoap(soapNote = "") {
-  const look = lookups();
-  return clientPrograms().flatMap((program) => (
-    (program.targets || []).flatMap((target) => {
-      const pattern = `${escapeRegExp(program.name)}\\s+-\\s+${escapeRegExp(target.name)}:\\s+(\\d+)% independence \\((\\d+)\\/(\\d+) correct\\), prompt level:\\s+([^.;]+)`;
-      const matches = [...soapNote.matchAll(new RegExp(pattern, "g"))];
-      return matches.map((match) => ({
-        programId: program.id,
-        targetId: target.id,
-        independence: Number(match[1]),
-        correct: Number(match[2]),
-        trials: Number(match[3]),
-        incorrect: Math.max(Number(match[3]) - Number(match[2]), 0),
-        promptLevel: match[4].trim()
-      }));
-    })
-  )).filter((target) => look.targetName(target.programId, target.targetId) !== "Target");
-}
-
-function escapeRegExp(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function downloadFile(fileName, content, type) {

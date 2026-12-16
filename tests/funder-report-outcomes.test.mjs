@@ -50,6 +50,20 @@ test("funder preview and exports retain separate clinical series and omit pooled
     {targetId:"measured-later", dataCollectionType:"frequency", frequency:0},
     {targetId:"empty"}, {targetId:"missing", independence:""}
   );
+  // One real zero (0/10 above). The other five clinical conditions must add
+  // neither an observation anchor nor a distinct measured target.
+  programs[0].targets.push(
+    {id:"unpresented", name:"Not presented", status:"paused"},
+    {id:"no-trials", name:"No opportunities"}, {id:"missing-score", name:"Missing score"},
+    {id:"later", name:"Introduced later", dateAdded:day(1)}, {id:"legacy", name:"Unknown legacy score"}
+  );
+  sessions[0].programs[0].targets.push(
+    {targetId:"no-trials", independence:0, trials:0, correct:0, incorrect:0},
+    {targetId:"missing-score", independence:"  ", trials:4},
+    {targetId:"later", independence:0, trials:4, correct:0},
+    {targetId:"legacy", historicalImportMeasurementType:"percentage", independence:0}
+  );
+  const originalPrograms = structuredClone(programs);
   await writeFile(process.env.DB_PATH, JSON.stringify({ clients: [client], sessions, users: [], auditLog: [] }));
   const { createAppServer } = await import("../server.js");
   const server = createAppServer();
@@ -117,6 +131,10 @@ test("funder preview and exports retain separate clinical series and omit pooled
   await page.locator("#print-funder-report").click();
   await page.waitForSelector('body[data-print-ready="yes"]');
   assert.deepEqual(await readPlots(),previewPlots);
+  const printedSkill = await report.locator('[data-report-program-chart="p0"]').evaluate(seriesData);
+  assert.deepEqual(printedSkill.values, [0,30]);
+  assert.ok(html.includes(printedSkill.image));
+  assert.ok(printedSkill.markers.includes("mastery"));
   await page.emulateMedia({media:"print"});
   // Split charts may be taller than a printed page. Their containers must
   // flow across pages while each measure stays with its individual plot.
@@ -130,5 +148,6 @@ test("funder preview and exports retain separate clinical series and omit pooled
   const stored = JSON.parse(await readFile(process.env.DB_PATH, "utf8"));
   assert.deepEqual(stored.clients[0].profile.graphPhaseLines,client.profile.graphPhaseLines);
   assert.deepEqual(stored.sessions, sessions);
+  assert.deepEqual(stored.clients[0].programs, originalPrograms);
   assert.deepEqual(stored.clients[0].planChangeLog, history);
 });

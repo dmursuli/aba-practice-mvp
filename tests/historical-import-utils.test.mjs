@@ -123,7 +123,8 @@ test("validator auto-assigns the selected skill target to imported rows", () => 
   assert.equal(preview.summary.errorRows, 0);
   assert.equal(preview.rows[0].commitShape.programId, "program-1");
   assert.equal(preview.rows[0].commitShape.targetId, "target-1");
-  assert.equal(preview.rows[0].commitShape.correct, 8);
+  assert.equal(preview.rows[0].commitShape.trials, null);
+  assert.equal(preview.rows[0].commitShape.value, 80);
 });
 
 test("validator accepts both US-style and ISO dates in simple behavior imports", () => {

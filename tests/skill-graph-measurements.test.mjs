@@ -8,7 +8,7 @@ import {buildGraphAnalysis, buildMovingAverageSeriesSet, buildClinicalGraphModel
 const program={id:'program',name:'Synthetic program',dataCollectionType:'frequency'};
 const targets=[{id:'a',name:'Target A'},{id:'b',name:'Percent only'}];
 const observations=[
-  {targetId:'a',x:'2026-04-01',dataCollectionType:'percent_correct',independence:0},
+  {targetId:'a',x:'2026-04-01',dataCollectionType:'percent_correct',trials:5,independence:0},
   {targetId:'a',x:'2026-04-03',dataCollectionType:'percent_correct',independence:80},
   {targetId:'a',x:'2026-04-10',dataCollectionType:'frequency',frequency:'0'},
   {targetId:'a',x:'2026-04-12',dataCollectionType:'frequency',frequency:2},
@@ -57,9 +57,9 @@ test('single-unit programs select their only type; mixed histories partition bef
 test('typed missing values remain unavailable, zeros survive, and selected dates retain sequence spacing',()=>{
   for(const type of ['percent_correct','frequency']) {
     const values=[0,'0',null,undefined,'','  ','invalid',NaN,Infinity];
-    const chart=build(values.map((value,i)=>({targetId:'a',x:`2026-04-${String(i+1).padStart(2,'0')}`,dataCollectionType:type,[type==='frequency'?'frequency':'independence']:value})),type);
-    assert.deepEqual(chart.series[0].points.map(p=>p.y),[0,0,...Array(7).fill(null)]);
-    assert.deepEqual(buildMovingAverageSeriesSet(chart.series)[0].points.map(p=>p.y),[0,0,...Array(7).fill(null)]);
+    const chart=build(values.map((value,i)=>({targetId:'a',x:`2026-04-${String(i+1).padStart(2,'0')}`,dataCollectionType:type,trials:5,[type==='frequency'?'frequency':'independence']:value})),type);
+    assert.deepEqual(chart.series[0].points.map(p=>p.y),[0,0]);
+    assert.deepEqual(buildMovingAverageSeriesSet(chart.series)[0].points.map(p=>p.y),[0,0]);
   }
   const dates=['2026-04-01','2026-04-03','2026-04-11'];
   const x=buildChartLayout(dates,64,720,null).dateXPositions;
@@ -249,7 +249,7 @@ test('snapshot skill report keeps objective, target labels and phases while obse
 test('planning and graphing render identical identified observations, phases and mastery intervals for each range', async t => {
   const chartTargets = Array.from({length:12}, (_,i) => ({id:'t'+i, name:'Target '+i}));
   const points = [
-    ...chartTargets.map(({id}) => ({targetId:id, x:'2026-05-10', independence:0})),
+    ...chartTargets.map(({id}) => ({targetId:id, x:'2026-05-10', trials:5, independence:0})),
     {targetId:'t0', x:'2026-06-10', independence:50},
     {targetId:'t0', x:'2026-07-10', independence:100},
     {targetId:'t1', x:'2026-07-11', independence:90},

@@ -1,3 +1,5 @@
+import { skillObservationValue } from "./public/skill-graph-measurements.js";
+import { graphNumericValue } from "./public/graph-values.js";
 import { appendParentPhaseDecision, applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
 import { sanitizeClinicalSnapshot } from "./public/report-snapshot.js";
 import { graphPhaseStoreSource, hasMeaningfulFunderReportDraft } from "./public/report-utils.js";
@@ -48,6 +50,7 @@ import {
 } from "./public/session-utils.js";
 import {
   normalizeHistoricalImportDataType,
+  resolveSkillReference,
   validateHistoricalImportRows
 } from "./public/historical-import-utils.js";
 import { buildTargetReviewSummary } from "./lib/target-review.mjs";
@@ -349,24 +352,32 @@ function validateSession(payload, db) {
           errors.push("Skill acquisition observation type does not match the treatment plan program.");
         }
         if (expectedType === "frequency") {
-          const rawFrequency = Number(target.frequency);
-          if (!Number.isFinite(rawFrequency) || rawFrequency < 0) {
+          const rawFrequency = graphNumericValue(target.frequency);
+          if (target.frequency != null && target.frequency !== "" && (!Number.isSafeInteger(rawFrequency) || rawFrequency < 0)) {
             errors.push("Frequency must be a number greater than or equal to zero.");
           }
           return {
             recordedAt: new Date().toISOString(),
             targetId: target.targetId,
             dataCollectionType: "frequency",
-            frequency: Number.isFinite(rawFrequency) ? Math.max(0, Math.floor(rawFrequency)) : 0,
+            frequency: rawFrequency,
+            ...(target.addressed === false ? { addressed: false } : {}),
             promptLevel: target.promptLevel,
             phase: target.phase === "baseline" ? "baseline" : "intervention"
           };
         }
-        const trials = Number(target.trials || 0);
-        const correct = Number(target.correct || 0);
-        const incorrect = Number(target.incorrect || 0);
-        const denominator = trials || correct + incorrect;
-        const independence = denominator > 0 ? Math.round((correct / denominator) * 100) : 0;
+        const trials = graphNumericValue(target.trials ?? target.opportunities);
+        const correct = graphNumericValue(target.correct);
+        const incorrect = graphNumericValue(target.incorrect);
+        if (["trials", "opportunities", "correct", "incorrect"].some(key => target[key] != null && target[key] !== ""
+          && (!Number.isSafeInteger(graphNumericValue(target[key])) || Number(target[key]) < 0))) {
+          errors.push("Skill trial and response counts must be nonnegative whole numbers.");
+        }
+        const independence = skillObservationValue(target, "percent_correct");
+        if (independence === null && target.independence != null && String(target.independence).trim()
+          && !(Number(target.independence) === 0 && trials === 0 && !correct && !incorrect)) {
+          errors.push("Skill percentage conflicts with the recorded opportunities or responses.");
+        }
         return {
           recordedAt: new Date().toISOString(),
           targetId: target.targetId,
@@ -374,6 +385,7 @@ function validateSession(payload, db) {
           trials,
           correct,
           incorrect,
+          ...(target.addressed === false ? { addressed: false } : {}),
           promptLevel: target.promptLevel,
           phase: target.phase === "baseline" ? "baseline" : "intervention",
           independence
@@ -559,12 +571,12 @@ function applyHistoricalImportRowToSession(session, row, metadata) {
     }
     const target = {
       targetId: row.targetId,
-      trials: Number(row.trials || row.denominator || 0),
-      correct: Number(row.correct || 0),
-      incorrect: Number(row.incorrect || 0),
+      trials: row.trials,
+      correct: null,
+      incorrect: null,
       promptLevel: "historical import",
       phase: row.phase === "baseline" ? "baseline" : "intervention",
-      independence: Number(row.value || 0),
+      independence: row.value,
       historicalImportMeasurementType: metadata.measurementType,
       historicalImportRowId: metadata.rowId,
       historicalImportBatchId: metadata.batchId
@@ -603,11 +615,11 @@ function updateHistoricalImportEntry(existing, row, metadata) {
   if (!existing) return;
   if (existing.kind === "skill") {
     Object.assign(existing.target, {
-      trials: Number(row.trials || row.denominator || 0),
-      correct: Number(row.correct || 0),
-      incorrect: Number(row.incorrect || 0),
+      trials: row.trials,
+      correct: null,
+      incorrect: null,
       phase: row.phase === "baseline" ? "baseline" : "intervention",
-      independence: Number(row.value || 0),
+      independence: row.value,
       historicalImportMeasurementType: metadata.measurementType,
       historicalImportRowId: metadata.rowId,
       historicalImportBatchId: metadata.batchId
@@ -708,23 +720,8 @@ function selectedHistoricalImportReference(client, dataType, selection = {}) {
       }))
       .find((goal) => goal.id === selectedId) || null;
   }
-  for (const program of client.programs || []) {
-    const target = (program.targets || []).find((item) => item.id === selectedId);
-    if (target) {
-      return {
-        id: target.id,
-        programId: program.id,
-        programName: program.name,
-        domain: program.domain || "General",
-        targetId: target.id,
-        targetName: target.name,
-        goal: program.name,
-        target: target.name,
-        label: `${program.name} - ${target.name} (${program.domain || "General"})`
-      };
-    }
-  }
-  return null;
+  const resolved = resolveSkillReference({ ...selection, targetId: selection.targetId || selectedId }, client);
+  return resolved ? { ...resolved, id: resolved.targetId, label: `${resolved.programName} - ${resolved.targetName} (${resolved.domain})` } : null;
 }
 
 async function serveStatic(req, res) {
@@ -3368,6 +3365,10 @@ export function createAppServer() {
       const selectedReference = selectedHistoricalImportReference(client, dataType, payload.selectedReference || {});
       if (!dataType) {
         sendJson(res, 400, { errors: ["A valid historical import data type is required."] });
+        return;
+      }
+      if (dataType === "skill" && payload.selectedReference && !selectedReference) {
+        sendJson(res, 400, { errors: ["Select a uniquely identified skill target in this client's plan."] });
         return;
       }
       const rows = Array.isArray(payload.rows) ? payload.rows : [];

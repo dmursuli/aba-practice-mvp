@@ -7,7 +7,7 @@ import {sanitizeClinicalSnapshot} from '../public/report-snapshot.js';
 const context={clientId:'c',sessionId:'active97155',sessionDate:'2026-11-19',startTime:'09:30',endTime:'11:30'};
 function fixture(){
  const client={id:'c',programs:[{id:'p',targets:[{id:'t'}]}],profile:{graphPhaseLines:{}},planChangeLog:[],note97155History:[]};
- const sessions=Array.from({length:10},(_,i)=>({id:`s${i}`,clientId:'c',date:`2025-01-${String(i+1).padStart(2,'0')}`,soapNote:'Preserve',programs:[{programId:'p',targets:[{id:`o${i}`,targetId:'t',independence:i*10}]}]}));
+ const sessions=Array.from({length:10},(_,i)=>({id:`s${i}`,clientId:'c',date:`2025-01-${String(i+1).padStart(2,'0')}`,soapNote:'Preserve',programs:[{programId:'p',targets:[{id:`o${i}`,targetId:'t',trials:10,correct:i,independence:i*10}]}]}));
  const db={clients:[client],sessions};
  const points=sessions.map(s=>({x:s.date,y:s.programs[0].targets[0].independence}));
  const analysis=()=>buildGraphAnalysis([{name:'T',points}],{phaseMarkers:programPhaseRecords(client,'p')}).analyses[0];
@@ -77,7 +77,7 @@ test('one historical program decision updates all twelve targets without per-tar
  const {db,client,act}=fixture();
  client.programs[0].targets=Array.from({length:12},(_,i)=>({id:`t${i}`,name:`Target ${i}`}));
  db.sessions.forEach((session,i)=>{session.programs[0].targets=client.programs[0].targets
-  .filter((target,j)=>j<11 || i>=8).map(target=>({id:`${session.id}-${target.id}`,targetId:target.id,independence:i*10}));});
+  .filter((target,j)=>j<11 || i>=8).map(target=>({id:`${session.id}-${target.id}`,targetId:target.id,trials:10,correct:i,independence:i*10}));});
  const before=JSON.stringify(db.sessions);act();
  assert.equal(programPhaseRecords(client,'p').length,1);
  assert.deepEqual(Object.keys(client.profile.graphPhaseLines),['skill:p']);

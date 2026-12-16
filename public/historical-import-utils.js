@@ -1,3 +1,4 @@
+import { graphNumericValue } from "./graph-values.js";
 function cleanText(value = "") {
   return String(value || "").trim();
 }
@@ -103,7 +104,7 @@ export function buildHistoricalImportCsvTemplate(dataType = "skill") {
   return `${sample.header.map(csvEscape).join(",")}\n${sample.row.map(csvEscape).join(",")}\n`;
 }
 
-export function parseHistoricalImportCsv(text = "") {
+export function parseHistoricalImportCsv(text = "", dataType = "") {
   const rows = [];
   const source = String(text || "");
   let current = "";
@@ -147,14 +148,18 @@ export function parseHistoricalImportCsv(text = "") {
   const [headerRow, ...dataRows] = filtered;
   const headers = headerRow.map((value) => normalizeText(value).replace(/[\s-]+/g, ""));
   const dateIndex = headers.findIndex((header) => DATE_HEADERS.has(header));
-  const recognizedValueIndex = headers.findIndex((header) => VALUE_HEADERS.has(header));
-  const valueIndex = dateIndex === 0 && headers.length === 2
+  const recognizedValueIndex = headers.findIndex(header => VALUE_HEADERS.has(header)
+    || (dataType === "skill" && ["percent", "independence"].includes(header)));
+  const candidateIndex = dateIndex === 0 && headers.length === 2
     ? 1
     : recognizedValueIndex >= 0
       ? recognizedValueIndex
       : dateIndex >= 0 && headers.length >= 2
         ? headers.findIndex((_, index) => index !== dateIndex)
         : -1;
+  const metadataColumn = [NOTES_HEADERS, SETTING_HEADERS, PHASE_HEADERS, DENOMINATOR_HEADERS].some(set => set.has(headers[candidateIndex]));
+  const incompatibleSkillUnit = ["frequency", "count", "occurrences", "duration", "rate", "fidelity"].includes(headers[candidateIndex]);
+  const valueIndex = dataType === "skill" && (metadataColumn || incompatibleSkillUnit) ? -1 : candidateIndex;
   const notesIndex = headers.findIndex((header) => NOTES_HEADERS.has(header));
   const settingIndex = headers.findIndex((header) => SETTING_HEADERS.has(header));
   const phaseIndex = headers.findIndex((header) => PHASE_HEADERS.has(header));
@@ -186,7 +191,8 @@ function skillLookupMaps(client) {
         targetId: String(target.id),
         targetName: cleanText(target.name || "Target")
       };
-      byTargetId.set(resolved.targetId, resolved);
+      byTargetId.set(resolved.targetId, byTargetId.has(resolved.targetId) ? null : resolved);
+      byTargetId.set(JSON.stringify([resolved.programId, resolved.targetId]), resolved);
       const compositeKeys = [
         [domain, resolved.programName, resolved.targetName].map(normalizeText).join("::"),
         ["", resolved.programName, resolved.targetName].map(normalizeText).join("::"),
@@ -242,18 +248,14 @@ function caregiverLookupMaps(client) {
   return { byComposite };
 }
 
-function resolveSkillReference(row, client) {
+export function resolveSkillReference(row, client) {
   const { byTargetId, byComposite } = skillLookupMaps(client);
   const explicitTargetId = cleanText(row.targetId || row.targetid);
-  if (explicitTargetId && byTargetId.has(explicitTargetId)) return byTargetId.get(explicitTargetId);
+  if (explicitTargetId) return byTargetId.get(row.programId ? JSON.stringify([row.programId, explicitTargetId]) : explicitTargetId);
   const domain = cleanText(row.domain);
   const goal = cleanText(row.goal);
   const target = cleanText(row.target);
-  const candidates = byComposite.get([domain, goal, target].map(normalizeText).join("::"))
-    || byComposite.get(["", goal, target].map(normalizeText).join("::"))
-    || byComposite.get([domain, "", target].map(normalizeText).join("::"))
-    || byComposite.get(["", "", target].map(normalizeText).join("::"))
-    || [];
+  const candidates = byComposite.get([domain, goal, target].map(normalizeText).join("::")) || [];
   return candidates.length === 1 ? candidates[0] : null;
 }
 
@@ -323,7 +325,7 @@ export function buildHistoricalImportDuplicateMap(clientId, sessions = []) {
         const key = historicalImportDuplicateKey({
           clientId,
           dataType: "skill",
-          itemId: identity.id,
+          itemId: JSON.stringify([program.programId, identity.id]),
           date: identity.date,
           measurementType: identity.measurementType
         });
@@ -369,10 +371,7 @@ function resolveImportReference(row, client, dataType, selectedReference = null)
       if (selectedReference.behaviorId && selectedReference.behaviorName) return selectedReference;
     }
     if (dataType === "skill") {
-      const { byTargetId } = skillLookupMaps(client);
-      const explicitTargetId = cleanText(selectedReference.targetId || selectedReference.id);
-      if (explicitTargetId && byTargetId.has(explicitTargetId)) return byTargetId.get(explicitTargetId);
-      if (selectedReference.programId && selectedReference.targetId) return selectedReference;
+      return resolveSkillReference({ ...selectedReference, targetId: selectedReference.targetId || selectedReference.id }, client);
     }
     if (dataType === "caregiver_training") {
       const { byComposite } = caregiverLookupMaps(client);
@@ -389,15 +388,13 @@ function resolveImportReference(row, client, dataType, selectedReference = null)
 }
 
 function itemIdentifierForResolved(dataType, resolved) {
-  if (dataType === "skill") return resolved?.targetId || "";
+  if (dataType === "skill") return JSON.stringify([resolved?.programId, resolved?.targetId]);
   if (dataType === "behavior") return resolved?.behaviorId || "";
   return [normalizeText(resolved?.goalName), normalizeText(resolved?.targetName)].join("::");
 }
 
 function buildCommitShape(dataType, resolved, row, value, denominator) {
   if (dataType === "skill") {
-    const safeDenominator = Number(denominator || 10);
-    const correct = Math.max(0, Math.min(safeDenominator, Math.round((Number(value) / 100) * safeDenominator)));
     return {
       dataType,
       date: cleanText(row.date),
@@ -405,16 +402,14 @@ function buildCommitShape(dataType, resolved, row, value, denominator) {
       phase: normalizedPhase(row.phase),
       measurementType: "percentage",
       value: Number(value),
-      denominator: safeDenominator,
+      denominator,
       notes: cleanText(row.notes),
       programId: resolved.programId,
       programName: resolved.programName,
       domain: resolved.domain,
       targetId: resolved.targetId,
       targetName: resolved.targetName,
-      trials: safeDenominator,
-      correct,
-      incorrect: Math.max(safeDenominator - correct, 0)
+      trials: denominator
     };
   }
   if (dataType === "behavior") {
@@ -470,6 +465,7 @@ export function validateHistoricalImportRows({
       domain: cleanText(rawRow.domain),
       goal: cleanText(rawRow.goal),
       target: cleanText(rawRow.target),
+      programId: cleanText(rawRow.programId),
       targetId: cleanText(rawRow.targetId || rawRow.targetid),
       measurementType: normalizeHistoricalMeasurementType(
         rawRow.measurementType || rawRow.measurementtype || measurementType || rawRow.inferredMeasurementHeader,
@@ -494,9 +490,15 @@ export function validateHistoricalImportRows({
           ? "Caregiver-training historical imports currently support fidelity values."
           : "Skill historical imports currently support percentage / independence values.");
     }
-    const numericValue = parseNumber(row.value);
+    const numericValue = normalizedType === "skill" ? graphNumericValue(row.value) : parseNumber(row.value);
     if (numericValue === null) errors.push("Missing value.");
-    const denominator = parseNumber(row.denominator);
+    const denominator = normalizedType === "skill" ? graphNumericValue(row.denominator) : parseNumber(row.denominator);
+    if (normalizedType === "skill" && cleanText(row.denominator) && !Number.isSafeInteger(denominator)) {
+      errors.push("Skill opportunities must be a positive whole number.");
+    }
+    if (normalizedType === "skill" && numericValue === 0 && denominator === null) {
+      warnings.push("Zero percent will be retained in history. A documented opportunity count is required to plot it.");
+    }
     if (normalizedType === "skill" || normalizedType === "caregiver_training") {
       if (numericValue !== null && (numericValue < 0 || numericValue > 100)) {
         errors.push("Percentage / fidelity values must be between 0 and 100.");

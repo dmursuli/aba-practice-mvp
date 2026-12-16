@@ -256,7 +256,8 @@ test("skill acquisition summary groups targets by status and deduplicates master
     ],
     planChangeLog: [
       { type: "program-status-changed", programId: "program-1", programName: "Functional Communication: Manding", domain: "Communication", objective: "Will request help independently.", toStatus: "mastered", date: "2026-06-10" },
-      { type: "program-status-changed", programId: "program-1", programName: "Functional Communication: Manding", domain: "Communication", objective: "Will request help independently.", toStatus: "mastered", date: "2026-06-10" }
+      { type: "program-status-changed", programId: "program-1", programName: "Functional Communication: Manding", domain: "Communication", objective: "Will request help independently.", toStatus: "mastered", date: "2026-06-10" },
+      { type: "target-status-changed", programId: "program-1", targetId: "target-1", toStatus: "mastered", date: "2026-06-10" }
     ],
     startDate: "2026-06-01",
     endDate: "2026-06-30"
@@ -337,7 +338,7 @@ test("persisted skill target mastery dates display and are not replaced by later
   assert.match(text, /What has wheels\? - Mastered: 5\/21\/2026/);
 });
 
-test("legacy mastered skill targets infer mastery dates from first mastery session window", () => {
+test("legacy mastery without a recorded date stays undated despite qualifying scores", () => {
   const model = summarizeSkillAcquisitionReport({
     programs: [
       {
@@ -381,15 +382,13 @@ test("legacy mastered skill targets infer mastery dates from first mastery sessi
   });
   const text = buildEditableSkillAcquisitionSummary(model);
 
-  assert.equal(model.masteredTargetsDuringPeriod.length, 1);
-  assert.equal(model.masteredTargetsDuringPeriod[0].masteredDate, "2026-06-04");
-  assert.equal(model.masteredGoalsDuringPeriod.length, 1);
-  assert.equal(model.masteredGoalsDuringPeriod[0].masteredDate, "2026-06-04");
-  assert.match(text, /Functional Communication: Will request help independently\. - Mastered: 6\/4\/2026/);
-  assert.match(text, /Request help - Mastered: 6\/4\/2026/);
+  assert.equal(model.masteredTargets[0].masteredDate, "");
+  assert.equal(model.masteredTargetsDuringPeriod.length, 0);
+  assert.equal(model.masteredGoalsDuringPeriod.length, 0);
+  assert.doesNotMatch(text, /Mastered: 6\/4\/2026/);
 });
 
-test("multiple mastered targets within the same goal count as one mastered goal when using target-mastery fallback", () => {
+test("multiple mastered targets do not confer program mastery", () => {
   const model = summarizeSkillAcquisitionReport({
     programs: [
       {
@@ -413,13 +412,11 @@ test("multiple mastered targets within the same goal count as one mastered goal 
   });
 
   assert.equal(model.masteredTargets.length, 2);
-  assert.equal(model.masteredGoalsDuringPeriod.length, 1);
-  assert.equal(model.masteredGoalsDuringPeriod[0].programId, "program-1");
-  assert.equal(model.masteredGoalsDuringPeriod[0].assumption, "target-mastery-fallback");
+  assert.equal(model.masteredGoalsDuringPeriod.length, 0);
   assert.equal(model.totals.masteredGoals, model.masteredGoalsDuringPeriod.length);
 });
 
-test("multiple goals with mastered targets count as multiple mastered goals", () => {
+test("target mastery in two active programs leaves both programs active", () => {
   const model = summarizeSkillAcquisitionReport({
     programs: [
       {
@@ -447,8 +444,8 @@ test("multiple goals with mastered targets count as multiple mastered goals", ()
     endDate: "2026-06-30"
   });
 
-  assert.equal(model.masteredGoalsDuringPeriod.length, 2);
-  assert.deepEqual(model.masteredGoalsDuringPeriod.map((goal) => goal.programId), ["program-1", "program-2"]);
+  assert.equal(model.masteredGoalsDuringPeriod.length, 0);
+  assert.equal(model.masteredTargetsDuringPeriod.length, 2);
   assert.equal(model.totals.masteredGoals, model.masteredGoalsDuringPeriod.length);
 });
 
@@ -496,9 +493,9 @@ test("domain breakdown renders per skill acquisition domain with deduplicated go
     {
       domain: "Communication",
       activeGoals: 1,
-      masteredGoals: 1,
+      masteredGoals: 0,
       onHoldGoals: 1,
-      percentGoalsMastered: "33%",
+      percentGoalsMastered: "0%",
       activeTargets: 1,
       masteredTargets: 1,
       onHoldTargets: 1,
@@ -507,9 +504,9 @@ test("domain breakdown renders per skill acquisition domain with deduplicated go
     {
       domain: "Socialization",
       activeGoals: 1,
-      masteredGoals: 1,
+      masteredGoals: 0,
       onHoldGoals: 0,
-      percentGoalsMastered: "50%",
+      percentGoalsMastered: "0%",
       activeTargets: 0,
       masteredTargets: 1,
       onHoldTargets: 0,
@@ -609,7 +606,7 @@ test("editable skill acquisition summary keeps mastered goal count aligned with 
         name: "Goal One",
         domain: "Communication",
         objective: "Goal one objective",
-        status: "active",
+        status: "mastered",
         targets: [{ id: "target-1", name: "Target one", status: "mastered" }]
       },
       {
@@ -617,11 +614,13 @@ test("editable skill acquisition summary keeps mastered goal count aligned with 
         name: "Goal Two",
         domain: "Socialization",
         objective: "Goal two objective",
-        status: "active",
+        status: "mastered",
         targets: [{ id: "target-2", name: "Target two", status: "mastered" }]
       }
     ],
     planChangeLog: [
+      { type: "program-status-changed", programId: "program-1", domain: "Communication", toStatus: "mastered", date: "2026-06-10" },
+      { type: "program-status-changed", programId: "program-2", domain: "Socialization", toStatus: "mastered", date: "2026-06-11" },
       { type: "target-status-changed", programId: "program-1", programName: "Goal One", domain: "Communication", targetId: "target-1", targetName: "Target one", toStatus: "mastered", date: "2026-06-10" },
       { type: "target-status-changed", programId: "program-2", programName: "Goal Two", domain: "Socialization", targetId: "target-2", targetName: "Target two", toStatus: "mastered", date: "2026-06-11" }
     ],

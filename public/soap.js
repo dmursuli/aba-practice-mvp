@@ -1,4 +1,5 @@
-export function generateSoapNote(session, lookups) {
+import { skillObservationValue, skillGraphMeasurement, skillIntroductionDates } from "./skill-graph-measurements.js";
+export function generateSoapNote(session, lookups, client = {}) {
   const clientName = lookups.clientName(session.clientId);
   const caregiverText = session.caregiverPresent
     ? "Caregiver was present during the session."
@@ -9,10 +10,20 @@ export function generateSoapNote(session, lookups) {
   const transitionText = transitionPhrase(session.transitions);
   const affectText = affectPhrase(session.affect);
 
+  const dates = skillIntroductionDates(client?.programs || [], client?.planChangeLog);
+  const percentages = [];
   const targetLines = targetEntries(session).map((target) => {
     const programName = lookups.programName(target.programId);
     const targetName = lookups.targetName(target.programId, target.targetId);
-    return `${programName} - ${targetName}: ${target.independence}% independence (${target.correct}/${target.trials || target.correct + target.incorrect} correct), prompt level: ${target.promptLevel}.`;
+    const beforeIntroduction = session.date < dates.get(JSON.stringify([target.programId, target.targetId]));
+    const value = beforeIntroduction ? null : skillObservationValue(target, undefined, session);
+    const label = `${programName} - ${targetName}`;
+    if (value === null) return `${label}: no performance measurement available.`;
+    if (skillGraphMeasurement(target) === "frequency") return `${label}: frequency ${value}.`;
+    percentages.push({ value, promptLevel: target.promptLevel });
+    const trials = Number(target.trials) || Number(target.opportunities) || (Number(target.correct) + Number(target.incorrect));
+    const counts = target.correct != null && trials > 0 ? ` (${target.correct}/${trials} correct)` : "";
+    return `${label}: ${value}% independence${counts}, prompt level: ${target.promptLevel}.`;
   });
 
   const behaviorLines = session.behaviors.length
@@ -24,23 +35,22 @@ export function generateSoapNote(session, lookups) {
       })
     : ["No tracked behaviors were recorded during this session."];
 
-  const targets = targetEntries(session);
-  const averageIndependence = targets.length
-    ? Math.round(targets.reduce((sum, target) => sum + target.independence, 0) / targets.length)
-    : 0;
-  const promptsNeeded = targets.some((target) => target.promptLevel !== "independent");
+  const averageIndependence = percentages.length
+    ? Math.round(percentages.reduce((sum, entry) => sum + entry.value, 0) / percentages.length)
+    : null;
+  const promptsNeeded = percentages.some(entry => entry.promptLevel !== "independent");
   const totalBehavior = session.behaviors.reduce((sum, behavior) => sum + Number(behavior.frequency || 0), 0);
   const barrierText = session.barriers === "none"
     ? "No barriers to treatment were observed."
     : `Barrier noted: ${humanize(session.barriers)}${session.barrierText ? ` (${session.barrierText})` : ""}.`;
 
-  const progressInterpretation = averageIndependence >= 80
+  const progressInterpretation = averageIndependence === null ? "No percentage independence measurement was available." : averageIndependence >= 80
     ? `${clientName} demonstrated strong performance across targeted skills.`
     : averageIndependence >= 50
       ? `${clientName} demonstrated emerging progress and benefited from continued teaching opportunities.`
       : `${clientName} required increased support to complete targeted responses.`;
 
-  const promptInterpretation = promptsNeeded
+  const promptInterpretation = averageIndependence === null ? "" : promptsNeeded
     ? "Prompting remains clinically indicated to support acquisition and reduce errors."
     : "Targets were completed independently with minimal additional prompting indicated today.";
 
@@ -53,7 +63,7 @@ export function generateSoapNote(session, lookups) {
     "",
     `O: Skill targets included ${targetLines.map((line) => line.replace(/\.$/, "")).join("; ")}. Behavior data: ${behaviorLines.map((line) => line.replace(/\.$/, "")).join("; ")}. ${barrierText}${session.notes ? ` Additional note: ${session.notes}` : ""}`,
     "",
-    `A: ${progressInterpretation} Average independence was ${averageIndependence}%. ${promptInterpretation} ${behaviorInterpretation}`,
+    `A: ${progressInterpretation}${averageIndependence === null ? "" : ` Average independence was ${averageIndependence}%. ${promptInterpretation}`} ${behaviorInterpretation}`,
     "",
     "P: Continue the current treatment plan under 97153. Continue differential reinforcement, error correction, and prompting/fading strategies as clinically appropriate. Continue behavior intervention strategies and monitor frequency, duration, and intensity during upcoming sessions.",
     "",

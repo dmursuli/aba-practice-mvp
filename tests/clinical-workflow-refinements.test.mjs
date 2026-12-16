@@ -1,3 +1,4 @@
+import {skillObservationValue} from "../public/skill-graph-measurements.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -27,7 +28,11 @@ test('counter DOM order is Incorrect/Correct and Prompted/Independent without ch
 test('correct/incorrect clicks, undo, percentage, and manual totals preserve semantics',()=>{
  const nodes=new Map();const row={responseHistory:[],querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,{value:'0',textContent:'',disabled:false});return nodes.get(selector);},querySelectorAll:()=>[]};
  row.querySelector('[data-field="dataCollectionType"]').value='percent_correct';
- const h=load({saveSessionDraft(){},normalizeSkillDataCollectionType:v=>v},['recordSkillResponse','undoSkillResponse','updateProgramIndependence','syncTrialBalance']);
+ const h=load({skillObservationValue,saveSessionDraft(){},normalizeSkillDataCollectionType:v=>v},['recordSkillResponse','undoSkillResponse','updateProgramIndependence','syncTrialBalance']);
+ row.querySelector('[data-field="trials"]').value='4';h.syncTrialBalance(row,'trials');h.updateProgramIndependence(row);
+ assert.equal(row.querySelector('[data-independence]').textContent,'Unmeasured');
+ row.querySelector('[data-field="trials"]').value='0';h.updateProgramIndependence(row);
+ assert.equal(row.querySelector('[data-independence]').textContent,'No opportunities');
  h.recordSkillResponse(row,'incorrect');h.recordSkillResponse(row,'correct');h.recordSkillResponse(row,'correct');
  assert.equal(row.querySelector('[data-field="correct"]').value,'2');assert.equal(row.querySelector('[data-field="incorrect"]').value,'1');assert.equal(row.querySelector('[data-independence]').textContent,'67%');
  h.undoSkillResponse(row);assert.equal(row.querySelector('[data-field="correct"]').value,'1');assert.equal(row.querySelector('[data-field="incorrect"]').value,'1');

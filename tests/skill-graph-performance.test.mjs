@@ -47,7 +47,7 @@ async function openGraphFixture(t) {
          drawReportSkills(...args);
          metrics.skillMs=performance.now()-start;
        };`)
-      .replace('function targetEntries(session) {','function targetEntries(session) { window.metrics.reads++;');
+      .replace('function targetEntries(session, programs) {','function targetEntries(session, programs) { window.metrics.reads++;');
     if(file==='charts.js') body=body.replace('export function drawLineChart(canvas, series, options = {}) {',
       'export function drawLineChart(canvas, series, options = {}) { window.metrics.draws++;');
     await route.fulfill({body,contentType:{js:'text/javascript',html:'text/html',css:'text/css'}[file.split('.').pop()]});

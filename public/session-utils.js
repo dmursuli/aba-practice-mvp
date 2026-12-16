@@ -1,4 +1,4 @@
-import { graphNumericValue } from "./graph-values.js";
+export { skillObservationValue } from "./skill-graph-measurements.js";
 
 export function removeTargetPointFromSession(session, programId, targetId) {
   const programs = Array.isArray(session?.programs) ? session.programs : [];
@@ -79,12 +79,6 @@ export function duplicateBehaviorIds(behaviors = []) {
 
 export function normalizeSkillDataCollectionType(value) {
   return value === "frequency" ? "frequency" : "percent_correct";
-}
-
-export function skillObservationValue(observation = {}) {
-  return normalizeSkillDataCollectionType(observation.dataCollectionType) === "frequency"
-    ? graphNumericValue(observation.frequency)
-    : graphNumericValue(observation.independence);
 }
 
 export function dedupeTargetEntries(entries = []) {
