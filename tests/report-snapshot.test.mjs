@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {sanitizeClinicalSnapshot,snapshotPhaseConfig,reportSnapshotDisclosure} from '../public/report-snapshot.js';
-import {buildFunderDraftRecord,hasMeaningfulFunderReportDraft,summarizeSkillAcquisitionReport} from '../public/report-utils.js';
+import {completedSessionDisclosure,buildFunderDraftRecord,hasMeaningfulFunderReportDraft,summarizeSkillAcquisitionReport} from '../public/report-utils.js';
 import {skillIntroductionDates,skillObservationValue} from '../public/skill-graph-measurements.js';
 import {explicitParentTrainingGoalState,parentTrainingGoalMasteryDate,parentTrainingGoalKey,filterMasteredGoalsForPeriod,summarizeParentTrainingReport} from '../public/parent-training-report.js';
 const app=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
@@ -23,7 +23,7 @@ test('snapshot allowlist excludes raw observations and retains report configurat
 test('actual report models keep captured programs, caregiver state and statuses despite live changes',()=>{
   const snap=sanitizeClinicalSnapshot(raw);
   const live={id:'client',profile:{funderReport:{clinicalSnapshot:snap}}};
-  const context=vm.createContext({currentClient:()=>live,reportSnapshotDisclosure,hasMeaningfulFunderReportDraft,
+  const context=vm.createContext({completedSessionDisclosure,currentClient:()=>live,currentReportSessionCounts:()=>({parentCompleted:0}),reportSnapshotDisclosure,hasMeaningfulFunderReportDraft,
     clientPrograms:()=>[{id:'p',name:'New live',targets:[]}],currentSessions:()=>[],currentMasteryCriteria:()=>({thresholdPercent:1}),
     currentParentTrainingGoals:()=>[{goalName:'New live caregiver',status:'mastered'}],parentTrainingSessionsForRange:()=>[],
     explicitParentTrainingGoalState,parentTrainingGoalMasteryDate,parentTrainingGoalKey,filterMasteredGoalsForPeriod,summarizeParentTrainingReport,
@@ -40,7 +40,7 @@ test('actual report models keep captured programs, caregiver state and statuses 
 
 test('save captures only new drafts; ordinary saves retain context; deliberate refresh preserves narrative',async()=>{
   let client={id:'client',profile:{funderReport:{}}};let captured=0;let authorized=true;let confirmed=true;
-  const ctx=vm.createContext({canEditClinical:()=>authorized,currentClient:()=>client,hasMeaningfulFunderReportDraft,
+  const ctx=vm.createContext({canEditClinical:()=>authorized,currentClient:()=>client,ensureClientSessionsLoaded:async()=>true,hasMeaningfulFunderReportDraft,
     currentFunderReportDraft:()=>({...client.profile.funderReport,background:'Manual narrative'}),
     captureReportClinicalSnapshot:()=>{captured++;return sanitizeClinicalSnapshot(raw);},
     updateClientProfile:async(id,payload)=>({...client,profile:{funderReport:payload.funderReport}}),
@@ -74,7 +74,7 @@ test('report context reaches lazy, print, export and phase annotation paths with
 });
 
 test('regenerated report summary uses captured client identity while observations remain live',()=>{
-  const ctx=vm.createContext({currentClient:()=>({name:'Renamed live client'}),reportClinicalContext:()=>sanitizeClinicalSnapshot(raw),filteredReportSessions:()=>[{},{}]});
+  const ctx=vm.createContext({completedSessionDisclosure,currentClient:()=>({name:'Renamed live client'}),reportClinicalContext:()=>sanitizeClinicalSnapshot(raw),currentReportSessionCounts:()=>({reviewed:2,completed:1})});
   vm.runInContext(extract('buildReportProgressSummary'),ctx);
   assert.match(ctx.buildReportProgressSummary(),/Captured client includes 2 documented session records/);
   assert.doesNotMatch(ctx.buildReportProgressSummary(),/Renamed live client/);
@@ -86,10 +86,10 @@ test('reopening restores narrative and produces stable preview after live client
   const client={id:'client',name:'Original live name',profile:{funderReport:draft}};
   const elements=['startDate','endDate','background','medicalConcerns','progressSummary','skillAcquisitionSummary','parentTrainingSummary'].map(name=>({name,value:'',dataset:{}}));
   let liveDefault='Original live default';
-  const ctx=vm.createContext({currentClient:()=>client,reportForm:{elements},
+  const ctx=vm.createContext({completedSessionDisclosure,currentClient:()=>client,reportForm:{elements},
     FormData:class {constructor(form){this.form=form;}get(name){return this.form.elements.find(f=>f.name===name)?.value||'';}},
     reportSnapshotDisclosure,hasMeaningfulFunderReportDraft,escapeHtml:String,formatDate:String,reportParagraph:String,
-    filteredReportSessions:()=>[],reportTargetCount:()=>0,
+    currentReportSessionCounts:()=>({reviewed:0,completed:0}),filteredReportSessions:()=>[],reportTargetCount:()=>0,
     sanitizeAssessmentDocumentRefs:()=>({assessmentGrid:[],standardizedAssessmentGrid:[]}),
     graphPhaseLineStoreForClient:()=>({'live-key':[{date:'2026-10-01'}]}),reportAssessmentDocumentRefsFromClient:()=>[],
     reportGraphPreferenceKeys:()=>[],state:{graphTrendVisibility:{}},fadePlanRows:{},serviceHourRows:{},
@@ -133,7 +133,7 @@ test('reopening restores narrative and produces stable preview after live client
 });
 
 test('report-generated 97151 assessment describes review scope without pooled performance', () => {
-  const ctx = vm.createContext({currentClient:()=>({name:'Synthetic client'}), state:{currentUser:{}},
+  const ctx = vm.createContext({completedSessionDisclosure,currentClient:()=>({name:'Synthetic client'}), state:{currentUser:{}},currentReportSessionCounts:()=>({reviewed:1,completed:0}),
     reportForm:{}, FormData:class {get(){return '';}}, dateInputValue:()=>'2026-12-01', formatDate:String,
     filteredReportSessions:()=>[{targets:[{programId:'p',targetId:'a',independence:0,trials:5},{programId:'p',targetId:'b',frequency:2,dataCollectionType:'frequency'}]}],
     skillIntroductionDates,skillObservationValue,
@@ -142,4 +142,35 @@ test('report-generated 97151 assessment describes review scope without pooled pe
   const note=ctx.generate97151Note();
   assert.match(note,/2 distinct skill acquisition targets/);
   assert.doesNotMatch(note,/average (?:skill |target )?independence|total behavior (?:frequency|incidents)/i);
+});
+
+test('only verified automatic draft narratives follow a reconciled session count', () => {
+  for (const name of ['progressSummary', 'parentTrainingSummary', 'parentTrainingRecommendations', 'skillAcquisitionSummary']) {
+    const generated = 'Original generated clinical text';
+    for (const [status, saved, previous, expected] of [
+      ['draft', generated, generated, 'New count'],
+      ['draft', '', undefined, 'New count'],
+      ['draft', 'Clinician interpretation', generated, 'Clinician interpretation'],
+      ['draft', generated, undefined, generated],
+      ['finalized', generated, generated, generated],
+      [undefined, generated, generated, generated]
+    ]) {
+      const draft = { [name]: saved, metadata: {draftStatus:status, generatedSectionAutofill:{[name]:previous}} };
+      const original = structuredClone(draft);
+      const field = {value:saved, dataset:{autofillValue:previous}};
+      const ctx = vm.createContext({completedSessionDisclosure,currentClient:()=>({profile:{funderReport:draft}}), hasMeaningfulFunderReportDraft,
+        reportForm:{elements:{[name]:field}}});
+      vm.runInContext(extract('setGeneratedReportField'), ctx);
+      ctx.setGeneratedReportField(name, 'New count');
+      assert.equal(field.value, expected);
+      if (expected === 'New count') {
+        ctx.setGeneratedReportField(name, 'Changed period');
+        assert.equal(field.value, 'Changed period');
+        field.value = 'Edited after reopening';
+        ctx.setGeneratedReportField(name, 'Another period');
+        assert.equal(field.value, 'Edited after reopening');
+      }
+      assert.deepEqual(draft, original);
+    }
+  }
 });

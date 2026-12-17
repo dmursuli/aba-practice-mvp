@@ -675,3 +675,98 @@ export function hasMeaningfulFunderReportDraft(draft = {}) {
     return String(value || "").trim().length > 0;
   });
 }
+
+export const completedSessionDisclosure = "Each distinct session with a finalized SOAP note counts once. An amendment retains the original session identity.";
+
+export function validReportDate(value) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
+
+function withdrawnReportRecord(record) {
+  return record.deleted || record.deletedAt || record.discarded || record.discardedAt
+    || [record.status, record.noteStatus].some(status =>
+      ["deleted", "discarded", "abandoned", "invalid"].includes(String(status || "").trim().toLowerCase()));
+}
+
+function reportRevisionTime(record) {
+  return Date.parse(record.updatedAt || record.lastSavedAt || record.createdAt) || 0;
+}
+
+// Session rows have stable IDs. A SOAP version, an appointment, or another
+// record on the same day cannot establish that two rows represent one visit.
+export function reportSessionRecords(sessions, clientId, startDate, endDate, preferOnTie) {
+  const fullHistory = startDate === undefined && endDate === undefined;
+  if (!clientId || (!fullHistory && (!validReportDate(startDate) || !validReportDate(endDate) || startDate > endDate))) return [];
+  const records = new Map();
+  const disputed = new Set();
+  for (const row of sessions) {
+    if (row?.clientId !== clientId || typeof row.id !== "string" || !row.id.trim()) continue;
+    const previous = records.get(row.id);
+    if (previous) {
+      const revision = reportRevisionTime(row) - reportRevisionTime(previous);
+      if (revision < 0) continue;
+      if (revision === 0) {
+        // Equal revisions cannot resolve conflicting clinical dates or withdrawals.
+        if (previous.date !== row.date || withdrawnReportRecord(previous) || withdrawnReportRecord(row)) disputed.add(row.id);
+        else if (preferOnTie?.(row, previous)) records.set(row.id, row);
+        continue;
+      }
+      disputed.delete(row.id);
+    }
+    records.set(row.id, row);
+  }
+  return [...records.values()].filter(row => !disputed.has(row.id) && !withdrawnReportRecord(row)
+    && validReportDate(row.date) && (fullHistory || (row.date >= startDate && row.date <= endDate)));
+}
+
+function hasFinalizedSoap(record) {
+  const snapshot = record.finalizedSnapshot;
+  const status = String(record.noteStatus || record.status || "").trim().toLowerCase();
+  if (record.finalized === false || (status && !["finalized", "amended"].includes(status))) return false;
+  if (!status && record.finalized !== true) return false;
+  if (![record.soapNote, record.note, snapshot?.soapNote, snapshot?.note].some(text => typeof text === "string" && text.trim())) return false;
+
+  // The history migration can synthesize a final status, timestamp and snapshot.
+  // An imported measurement or migrated note needs evidence of clinical sign-off.
+  const signer = String(record.finalizedBy || snapshot?.finalizedBy || "").trim();
+  if ([signer, snapshot?.finalizedBy].some(value => String(value || "").toLowerCase() === "migration")) return false;
+  if (record.source === "historical_import" || record.historicalImport || record.note !== undefined) {
+    const finalizedAt = record.finalizedAt || snapshot?.finalizedAt;
+    if (!signer || !Number.isFinite(Date.parse(finalizedAt))) return false;
+    if (record.note !== undefined && snapshot?.finalizedBy === record.lastSavedBy
+        && snapshot?.finalizedAt === (record.updatedAt || record.createdAt) && signer === record.lastSavedBy) return false;
+  }
+  return true;
+}
+
+function preferUnconfirmedSoap(row, previous) {
+  return !hasFinalizedSoap(row) && hasFinalizedSoap(previous);
+}
+
+export function reportSessionCounts(sessions, client, startDate, endDate) {
+  const clientId = client?.id;
+  const reviewed = reportSessionRecords(sessions, clientId, startDate, endDate, preferUnconfirmedSoap);
+  const eligible = new Map(reviewed.map(row => [row.id, row]));
+  const serviceCodes = new Set(["97153", "97155", "97156", "parent-training", "97151"]);
+  const completed = new Set(reviewed.filter(row => !row.clinicalDataOnly
+    && serviceCodes.has(String(row.serviceCode || row.serviceType || "97153")) && hasFinalizedSoap(row)).map(row => row.id));
+  const parentCompleted = reviewed.filter(row => completed.has(row.id)
+    && ["parent-training", "97156"].includes(String(row.serviceCode || row.serviceType))).length;
+
+  // A 97151/97155 history can be the only record of a completed session.
+  // Never revive a withdrawn, out-of-period, or date-disputed session via a linked note.
+  const sessionIds = new Set(sessions.filter(row => row?.clientId === clientId).map(row => row.id));
+  const history = ["97151", "97155"].flatMap(code => (client?.[`note${code}History`] || [])
+    .filter(note => note && (!note.clientId || note.clientId === clientId))
+    .map(note => ({ ...note, id: note.sessionId || note.id, clientId, serviceCode: code })));
+  let standalone = 0;
+  for (const note of reportSessionRecords(history, clientId, startDate, endDate, preferUnconfirmedSoap)) {
+    if (!hasFinalizedSoap(note)) continue;
+    const row = eligible.get(note.id);
+    if (sessionIds.has(note.id) && (!row || row.date !== note.date || String(row.serviceCode || row.serviceType) !== note.serviceCode)) continue;
+    if (!row) standalone++;
+    completed.add(note.id);
+  }
+  return { reviewed: reviewed.length + standalone, completed: completed.size, parentCompleted };
+}

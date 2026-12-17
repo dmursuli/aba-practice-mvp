@@ -1,3 +1,9 @@
+import { graphNumericValue } from "./graph-values.js";
+
+export function isParentTrainingRecord(record) {
+  return ["parent-training", "97156"].includes(String(record.serviceCode || record.serviceType));
+}
+
 function cleanParentText(value) {
   return String(value || "").trim().replace(/\s+/g, " ");
 }
@@ -109,7 +115,7 @@ export function summarizeParentTrainingReport({
     (session.parentGoals || []).map((goal) => ({
       goalName: cleanParentText(goal.goalName),
       targetName: cleanParentText(goal.targetName),
-      fidelity: Number(goal.fidelity || 0),
+      fidelity: graphNumericValue(goal.fidelity),
       date: session.date,
       domain: cleanParentText(goal.domain || session.parentTraining?.trainingFocus || "General caregiver training"),
       caregiverName: cleanParentText(session.parentTraining?.caregiverName),
@@ -118,9 +124,9 @@ export function summarizeParentTrainingReport({
   ));
   const caregivers = [...new Set(normalizedSessions.map((session) => cleanParentText(session.parentTraining?.caregiverName)).filter(Boolean))];
   const focusAreas = [...new Set(normalizedSessions.map((session) => cleanParentText(session.parentTraining?.trainingFocus)).filter(Boolean))];
-  const averageFidelity = sessionGoalEntries.length
-    ? Math.round(sessionGoalEntries.reduce((sum, entry) => sum + Number(entry.fidelity || 0), 0) / sessionGoalEntries.length)
-    : 0;
+  const scores = sessionGoalEntries.map(entry => entry.fidelity)
+    .filter(score => score !== null && score >= 0 && score <= 100);
+  const averageFidelity = scores.length ? Math.round(scores.reduce((sum, score) => sum + score, 0) / scores.length) : null;
 
   const currentGoalMap = new Map();
   currentGoals.forEach((goal) => {
@@ -167,27 +173,24 @@ export function summarizeParentTrainingReport({
   const activeTargets = activeGoals;
 
   const sessionCount = normalizedSessions.length;
-  const performanceLevel = summarizePerformance(averageFidelity);
   const summaryText = !sessionCount
-    ? "No parent-training sessions were documented during this reporting period."
+    ? "No eligible parent-training records were available for review during this reporting period."
     : [
-        `${sessionCount} parent-training session${sessionCount === 1 ? "" : "s"} were completed during this reporting period.`,
-        caregivers.length
-          ? `Caregivers trained included ${caregivers.join(", ")}.`
-          : "Caregiver participation was documented but caregiver names were not entered consistently.",
-        `Average caregiver fidelity across documented practice opportunities was ${averageFidelity}%, reflecting ${performanceLevel} implementation accuracy.`,
-        focusAreas.length
-          ? `Training focused on ${focusAreas.join(", ")}.`
-          : "Training focused on caregiver implementation of current treatment-plan goals.",
+        `The review included ${sessionCount} parent-training record${sessionCount === 1 ? "" : "s"} during this reporting period.`,
+        caregivers.length ? `Caregivers listed in the records included ${caregivers.join(", ")}.` : "",
+        averageFidelity !== null
+          ? `Average caregiver fidelity across documented scores was ${averageFidelity}%, reflecting ${summarizePerformance(averageFidelity)} implementation accuracy.`
+          : "The reviewed records contained no fidelity scores.",
+        focusAreas.length ? `Documented training focus included ${focusAreas.join(", ")}.` : "",
         masteredGoals.length
-          ? `${masteredGoals.length} parent-training goal${masteredGoals.length === 1 ? "" : "s"} currently meet mastery criteria.`
+          ? `${masteredGoals.length} parent-training goal${masteredGoals.length === 1 ? " currently meets" : "s currently meet"} mastery criteria.`
           : activeGoals.length
-            ? `${activeGoals.length} active parent-training goal${activeGoals.length === 1 ? "" : "s"} remain in progress.`
+            ? `${activeGoals.length} active parent-training goal${activeGoals.length === 1 ? " remains" : "s remain"} in progress.`
             : "No active parent-training goals are currently listed in the treatment plan."
-      ].join(" ");
+      ].filter(Boolean).join(" ");
 
-  const recommendationText = !sessionCount
-    ? "Resume caregiver-training sessions to establish current fidelity data, review implementation steps, and support generalization of treatment procedures across home and community routines."
+  const recommendationText = averageFidelity === null
+    ? "Review available caregiver-training documentation before making recommendations about service frequency or coaching."
     : averageFidelity >= 85
       ? `Continue caregiver training with emphasis on generalization, independence, and maintenance of mastered routines. ${activeGoals.length ? "Advance active caregiver goals by fading prompts and increasing caregiver-led implementation opportunities." : "Maintain caregiver fidelity with intermittent probes and refreshers as needed."}`
       : averageFidelity >= 60

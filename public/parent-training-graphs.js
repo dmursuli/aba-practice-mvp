@@ -1,13 +1,13 @@
 import { parentObservationKey } from "./session-utils.js";
 import { graphObservationProvider, isHistoricalGraphObservation } from "./charts.js";
 import { graphNumericValue } from "./graph-values.js";
-import { parentTrainingGoalKey } from "./parent-training-report.js";
+import { isParentTrainingRecord, parentTrainingGoalKey } from "./parent-training-report.js";
 
 export function buildParentTrainingChartModels(sessions) {
   const charts = new Map();
   const observations = new Map();
   for (const session of sessions) {
-    if (session.serviceType !== "parent-training") continue;
+    if (!isParentTrainingRecord(session)) continue;
     for (const goal of session.parentGoals || []) {
       const { goalName, targetName } = goal;
       if (!goalName || !targetName) continue;

@@ -2,7 +2,7 @@ import { skillObservationValue } from "./public/skill-graph-measurements.js";
 import { graphNumericValue } from "./public/graph-values.js";
 import { appendParentPhaseDecision, applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
 import { sanitizeClinicalSnapshot } from "./public/report-snapshot.js";
-import { graphPhaseStoreSource, hasMeaningfulFunderReportDraft } from "./public/report-utils.js";
+import { graphPhaseStoreSource, hasMeaningfulFunderReportDraft, reportSessionCounts, validReportDate } from "./public/report-utils.js";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdir, unlink } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -2620,11 +2620,30 @@ export function createAppServer() {
           return;
         }
       }
-      logAudit(db, req, user, payload.action || "event-recorded", {
-        clientId: payload.clientId,
-        details: payload.details || {}
-      });
-      await writeDb(db);
+      if (payload.action === "funder-report-generated") {
+        const { startDate, endDate } = payload.details || {};
+        if (!payload.clientId || !validReportDate(startDate) || !validReportDate(endDate) || startDate > endDate) {
+          sendJson(res, 400, { errors: ["A client and valid report period are required."] });
+          return;
+        }
+        await mutateSchedulingDb(current => {
+          const client = current.clients.find(item => item.id === payload.clientId);
+          const actor = currentUser(req, current);
+          if (!canAccessClient(actor, client, current)) throw Object.assign(new Error("Client access changed."), { status: 403 });
+          const counts = reportSessionCounts(current.sessions || [], client, startDate, endDate);
+          logAudit(current, req, actor, payload.action, {
+            clientId: client.id,
+            details: { startDate, endDate, sessionsReviewed: counts.reviewed, completedSessions: counts.completed }
+          });
+          return current;
+        });
+      } else {
+        logAudit(db, req, user, payload.action || "event-recorded", {
+          clientId: payload.clientId,
+          details: payload.details || {}
+        });
+        await writeDb(db);
+      }
       sendJson(res, 201, { ok: true });
       return;
     }
@@ -2802,7 +2821,12 @@ export function createAppServer() {
       const db = await readDbWithUsers();
       if (!requireRole(req, res, db, ["admin", "bcba"])) return;
       const payload = await readBody(req);
-      if (!String(payload.name || "").trim()) {
+      const reportOnly = payload.reportOnly === true;
+      if (reportOnly && (!payload.funderReport || typeof payload.funderReport !== "object" || Array.isArray(payload.funderReport))) {
+        sendJson(res, 400, { errors: ["A report draft is required."] });
+        return;
+      }
+      if (!reportOnly && !String(payload.name || "").trim()) {
         sendJson(res, 400, { errors: ["Client name is required."] });
         return;
       }
@@ -2836,16 +2860,23 @@ export function createAppServer() {
               payload.funderReport.clinicalSnapshot = previousSnapshot;
             }
           }
-          // A form may still hold the profile from before a BCBA saved a phase.
-          // Retain authoritative Parent Training histories, including their annotations.
-          const phaseStore = graphPhaseStoreSource(client.profile);
-          const managed = Object.entries(phaseStore).filter(([key, lines]) => key.startsWith("parent:")
-            && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
-          updateClientRecord(client, payload, actor);
-          if (managed.length) {
-            client.profile.graphPhaseLines = { ...phaseStore, ...client.profile.graphPhaseLines, ...Object.fromEntries(managed) };
+          if (reportOnly) {
+            if (previousReport.metadata?.draftStatus === "finalized") {
+              throw Object.assign(new Error("This report was finalized. Its saved text is preserved."), { status: 409 });
+            }
+            client.profile = { ...client.profile, funderReport: sanitizeFunderReport(payload.funderReport) };
+          } else {
+            // A form may still hold the profile from before a BCBA saved a phase.
+            // Retain authoritative Parent Training histories, including their annotations.
+            const phaseStore = graphPhaseStoreSource(client.profile);
+            const managed = Object.entries(phaseStore).filter(([key, lines]) => key.startsWith("parent:")
+              && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
+            updateClientRecord(client, payload, actor);
+            if (managed.length) {
+              client.profile.graphPhaseLines = { ...phaseStore, ...client.profile.graphPhaseLines, ...Object.fromEntries(managed) };
+            }
+            if (!payload.funderReport && Object.keys(previousReport).length) client.profile.funderReport = previousReport;
           }
-          if (!payload.funderReport && Object.keys(previousReport).length) client.profile.funderReport = previousReport;
           const after = clientProfileAuditSnapshot(client);
           logAudit(current, req, actor, "client-profile-updated", {
             clientId: client.id,

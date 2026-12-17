@@ -9,9 +9,9 @@ import { graphNumericValue } from "./graph-values.js";
 import { historicalProgramDates, buildSkillMeasurementChart, recoverSkillEntries, skillIntroductionDates, skillObservationValue, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
 import { behaviorObservationValues, behaviorMeasurementGate, behaviorMeasurementLabel, drawBehaviorMeasurementChart, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
 import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
-import { adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, isLegacyGeneratedParentTrainingSummary, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
+import { isParentTrainingRecord, adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
 import { calculateRbtFidelity, setRbtFidelityResponse } from "./rbt-fidelity.js";
-import { buildCompactGraphAnalysisSentence, buildEditableSkillAcquisitionSummary, buildFunderDraftRecord, estimateJsonBytes, graphPhaseStoreSource, hasMeaningfulFunderReportDraft, isLegacyGeneratedSkillAcquisitionSummary, parseNumberedObjectives, sanitizeAssessmentDocumentRefs, sanitizeCustomPhaseLines, sanitizeTrendVisibilityMap, summarizeSkillAcquisitionReport } from "./report-utils.js";
+import { completedSessionDisclosure, reportSessionCounts, reportSessionRecords, validReportDate, buildCompactGraphAnalysisSentence, buildEditableSkillAcquisitionSummary, buildFunderDraftRecord, estimateJsonBytes, graphPhaseStoreSource, hasMeaningfulFunderReportDraft, parseNumberedObjectives, sanitizeAssessmentDocumentRefs, sanitizeCustomPhaseLines, sanitizeTrendVisibilityMap, summarizeSkillAcquisitionReport } from "./report-utils.js";
 import { format97155TargetChangeSummary, generateSoapNote, planChangesFor97155Session, summarize97155TargetChanges } from "./soap.js";
 import { availableBehaviorsForSession, availableTargetsForSession, dedupeBehaviorEntries, dedupeTargetEntries, duplicateBehaviorIds, duplicateTargetIdsFromPrograms, normalizeSkillDataCollectionType } from "./session-utils.js";
 
@@ -9863,6 +9863,7 @@ async function handleReportFormChange(event) {
     for (const spec of reportChartSpecs()) {
       if (spec.kind !== kind && !(kind === "behavior-details" && spec.kind === "behavior-overview")) continue;
       const container = reportPreview.querySelector(spec.selector);
+      if (!container) continue;
       container.dataset.reportChartRendered = "false";
       renderReportChartSection(container, sessions, spec.kind, reportClinicalContext());
     }
@@ -9991,6 +9992,9 @@ function reportClinicalContext() {
 }
 
 function reportContextDisclosure() {
+  if (currentClient()?.profile?.funderReport?.metadata?.draftStatus === "finalized") {
+    return "Saved narrative from a finalized report. Counts and graphs here use current session records. Consult the issued copy for the original totals.";
+  }
   return reportSnapshotDisclosure(reportClinicalContext(), hasMeaningfulFunderReportDraft(currentClient()?.profile?.funderReport || {}));
 }
 
@@ -10096,6 +10100,7 @@ function applyFunderReportDraft(draft = {}) {
   });
   [...reportForm.elements].forEach((field) => {
     if (!field?.name || field.type === "file") return;
+    if (["startDate", "endDate"].includes(field.name) && !draft[field.name] && !hasMeaningfulFunderReportDraft(draft)) return;
     if (Object.hasOwn(draft, field.name)) {
       field.value = String(draft[field.name] || "");
     }
@@ -10107,10 +10112,6 @@ function applyFunderReportDraft(draft = {}) {
         field.value = restoredAutofill.replace(/ Average skill independence was [^ ]+%\.(?= Behavior data were reviewed across tracked behaviors for treatment planning\.$)/, "");
         field.dataset.autofillValue = field.value;
       }
-    } else if (field.name === "skillAcquisitionSummary" && isLegacyGeneratedSkillAcquisitionSummary(field.value || "")) {
-      field.dataset.autofillValue = String(field.value || "");
-    } else if (field.name === "parentTrainingSummary" && isLegacyGeneratedParentTrainingSummary(field.value || "")) {
-      field.dataset.autofillValue = String(field.value || "");
     } else {
       delete field.dataset.autofillValue;
     }
@@ -10197,23 +10198,27 @@ function resumeSavedFunderReportDraft() {
 
 function renderReportSummary() {
   const client = currentClient();
-  const sessions = filteredReportSessions();
+  const issue = reportSessionIssue();
+  const counts = issue ? null : currentReportSessionCounts();
   if (!reportClinicalContext()) applyIntakeInterviewToReport();
-  syncParentTrainingReportFields();
-  syncProgressSummaryField();
-  syncSkillAcquisitionSummaryField();
+  if (!issue) {
+    syncParentTrainingReportFields();
+    syncProgressSummaryField(false, counts);
+    syncSkillAcquisitionSummaryField();
+  }
   reportClientSummary.innerHTML = client
     ? `
       <div><strong>${client.name}</strong><span>Client</span></div>
       <div><strong>${formatDate(reportForm.elements.startDate.value)}</strong><span>Report start</span></div>
-      <div><strong>${sessions.length}</strong><span>Sessions in range</span></div>
+      <div><strong>${issue ? escapeHtml(issue) : counts.reviewed}</strong><span>Sessions reviewed</span></div>
+      <div title="${escapeHtml(completedSessionDisclosure)}"><strong>${issue ? escapeHtml(issue) : counts.completed}</strong><span>Sessions completed</span></div>
     `
     : "";
 }
 
-function syncProgressSummaryField(force = false) {
+function syncProgressSummaryField(force = false, counts) {
   if (!reportForm) return;
-  setGeneratedReportField("progressSummary", buildReportProgressSummary(), force);
+  setGeneratedReportField("progressSummary", buildReportProgressSummary(counts), force);
 }
 
 function skillAcquisitionReportModel(startDate, endDate, context = reportClinicalContext()) {
@@ -10228,11 +10233,7 @@ function skillAcquisitionReportModel(startDate, endDate, context = reportClinica
 function syncSkillAcquisitionSummaryField(force = false) {
   if (!reportForm) return;
   const model = skillAcquisitionReportModel(reportForm.elements.startDate.value, reportForm.elements.endDate.value);
-  const draft = currentClient()?.profile?.funderReport;
-  const field = reportForm.elements.skillAcquisitionSummary;
-  const previous = draft?.metadata?.generatedSectionAutofill?.skillAcquisitionSummary;
-  const generated = previous && field.value === previous && draft.skillAcquisitionSummary === previous;
-  setGeneratedReportField("skillAcquisitionSummary", buildEditableSkillAcquisitionSummary(model), force || generated);
+  setGeneratedReportField("skillAcquisitionSummary", buildEditableSkillAcquisitionSummary(model), force);
 }
 
 function buildFunderReportPreviewMarkup() {
@@ -10240,6 +10241,7 @@ function buildFunderReportPreviewMarkup() {
   const context = reportClinicalContext();
   const fallback = (key, build) => context ? context.defaults[key] : build();
   const sessions = filteredReportSessions().slice().reverse();
+  const counts = currentReportSessionCounts();
   const values = new FormData(reportForm);
   return `
     <section class="report-document">
@@ -10250,9 +10252,11 @@ function buildFunderReportPreviewMarkup() {
         <p>${formatDate(values.get("startDate"))} - ${formatDate(values.get("endDate"))}</p>
       </div>
       <div class="report-stat-grid">
-        <div><strong>${sessions.length}</strong><span>Sessions reviewed</span></div>
+        <div><strong>${counts.reviewed}</strong><span>Sessions reviewed</span></div>
+        <div><strong>${counts.completed}</strong><span>Sessions completed</span></div>
         <div><strong>${reportTargetCount(sessions, context)}</strong><span>Targets with data</span></div>
       </div>
+      <p>The review includes distinct dated clinical records, including eligible historical imports. ${completedSessionDisclosure}</p>
       <section>
         <h3>Background Information</h3>
         ${reportParagraph(values.get("background") || fallback("background", defaultBackgroundInformation))}
@@ -10297,7 +10301,7 @@ function buildFunderReportPreviewMarkup() {
       </section>
       <section>
         <h3>Progress Summary</h3>
-        ${reportParagraph(values.get("progressSummary") || buildReportProgressSummary(sessions))}
+        ${reportParagraph(values.get("progressSummary") || buildReportProgressSummary(counts))}
       </section>
       <section>
         <h3>Standardized Assessment</h3>
@@ -10367,6 +10371,11 @@ function renderFunderReportPreview() {
   if (refreshButton) refreshButton.hidden = !canEditClinical();
   const contextNote = document.querySelector("#report-clinical-context");
   if (contextNote) contextNote.textContent = reportContextDisclosure();
+  const issue = reportSessionIssue();
+  if (issue) {
+    reportPreview.textContent = issue;
+    return;
+  }
   try {
     reportPreview.innerHTML = buildFunderReportPreviewMarkup();
     reportPreview.querySelectorAll("img[data-report-attachment-src]").forEach((image) => {
@@ -10401,6 +10410,10 @@ async function handleSaveFunderReportDraft(refreshClinical = false) {
   if (!client) return;
   funderExportStatus.textContent = "";
   try {
+    if (!await ensureClientSessionsLoaded(client.id) || currentClient()?.id !== client.id) {
+      funderExportStatus.textContent = "The report could not be saved before its session records were loaded.";
+      return false;
+    }
     const draft = currentFunderReportDraft();
     const isNew = !hasMeaningfulFunderReportDraft(client.profile?.funderReport || {});
     if (refreshClinical || isNew) {
@@ -10409,7 +10422,7 @@ async function handleSaveFunderReportDraft(refreshClinical = false) {
       draft.clinicalSnapshotAction = refreshClinical ? "refresh" : "capture";
     }
     const updated = await updateClientProfile(client.id, {
-      ...currentClientProfilePayload(client),
+      reportOnly: true,
       funderReport: draft
     });
     replaceClient(updated);
@@ -10426,9 +10439,9 @@ async function handleSaveFunderReportDraft(refreshClinical = false) {
   }
 }
 
-function buildReportProgressSummary(sessions = filteredReportSessions()) {
+function buildReportProgressSummary(counts = currentReportSessionCounts()) {
   const clientName = reportClinicalContext()?.clientName || currentClient()?.name || "the client";
-  return `The reporting period for ${clientName} includes ${sessions.length} documented session record${sessions.length === 1 ? "" : "s"}.`;
+  return `The reporting period for ${clientName} includes ${counts.reviewed} documented session record${counts.reviewed === 1 ? "" : "s"}. Sessions completed: ${counts.completed}.`;
 }
 
 function applyIntakeInterviewToReport(force = false) {
@@ -10474,11 +10487,14 @@ function setGeneratedReportField(name, value, force = false) {
   const nextValue = String(value || "");
   const previous = field.dataset.autofillValue || "";
   const current = field.value || "";
-  if (hasMeaningfulFunderReportDraft(currentClient()?.profile?.funderReport || {}) && current && !force) return;
-  if (force || !current || current === previous) {
-    field.value = nextValue;
-    field.dataset.autofillValue = nextValue;
+  const draft = currentClient()?.profile?.funderReport || {};
+  if (!force) {
+    if (draft.metadata?.draftStatus === "finalized" || current !== previous) return;
+    if (draft[name] && (draft.metadata?.draftStatus !== "draft"
+      || draft[name] !== draft.metadata.generatedSectionAutofill?.[name])) return;
   }
+  field.value = nextValue;
+  field.dataset.autofillValue = nextValue;
 }
 
 function parentTrainingReportModel(startDate, endDate, context = reportClinicalContext()) {
@@ -10515,12 +10531,14 @@ function parentTrainingReportModel(startDate, endDate, context = reportClinicalC
     startDate,
     endDate
   );
-  return summarizeParentTrainingReport({
+  const model = summarizeParentTrainingReport({
     parentSessions,
     currentGoals,
     goalReviewsByKey,
     masteredGoalsDuringPeriod
   });
+  const completed = currentReportSessionCounts(startDate, endDate).parentCompleted;
+  return { ...model, completed, summaryText: `${model.summaryText} Sessions completed: ${completed}.` };
 }
 
 function syncParentTrainingReportFields(force = false) {
@@ -12244,19 +12262,19 @@ function generate97151Note() {
   const preparedBy = values.get("preparedBy") || values.get("assessmentConductedBy") || state.currentUser?.name || "BCBA";
   const credential = values.get("credential") || "BCBA";
   const assessmentDate = values.get("assessmentDate") || dateInputValue();
-  const assessmentType = values.get("indirectAssessmentType") || "caregiver interview and record review";
-  const standardizedType = values.get("standardizedAssessmentType") || "clinical observation";
+  const methods = [values.get("indirectAssessmentType"), values.get("standardizedAssessmentType")].filter(Boolean);
   const sessions = filteredReportSessions();
+  const counts = currentReportSessionCounts();
   const targetCount = reportTargetCount(sessions);
   const activePrograms = clientPrograms().filter((program) => (program.status || "active") !== "mastered").length;
   const activeBehaviors = clientBehaviors().filter((behavior) => behavior.status !== "inactive").length;
 
   return [
-    `S: ${preparedBy} completed a 97151 behavior identification assessment for ${client?.name || "the client"} on ${formatDate(assessmentDate)}. Activities included caregiver interview, direct and indirect assessment, review of records, data analysis, funder report update, and treatment planning. The review period covered ${formatDate(startDate)} through ${formatDate(endDate)}.`,
+    `S: ${preparedBy} prepared this 97151 behavior identification assessment draft for ${client?.name || "the client"} on ${formatDate(assessmentDate)}. The review period covered ${formatDate(startDate)} through ${formatDate(endDate)}.`,
     "",
-    `O: The assessment included ${assessmentType} and ${standardizedType}. The review covered ${sessions.length} session record${sessions.length === 1 ? "" : "s"} and ${targetCount} distinct skill acquisition target${targetCount === 1 ? "" : "s"}. Current treatment planning reflects ${activePrograms} active program${activePrograms === 1 ? "" : "s"} and ${activeBehaviors} active behavior${activeBehaviors === 1 ? "" : "s"}.`,
+    `O: ${methods.length ? `Assessment methods listed in the report include ${methods.join(" and ")}. ` : ""}The review covered ${counts.reviewed} session record${counts.reviewed === 1 ? "" : "s"} and ${targetCount} distinct skill acquisition target${targetCount === 1 ? "" : "s"}. Sessions completed: ${counts.completed}. Current treatment planning reflects ${activePrograms} active program${activePrograms === 1 ? "" : "s"} and ${activeBehaviors} active behavior${activeBehaviors === 1 ? "" : "s"}.`,
     "",
-    "A: Findings support the continued medical necessity of ABA services and indicate that goals, maintenance planning, and behavior targets should be updated based on current performance trends, caregiver report, and assessment findings.",
+    "A: Review the available findings and document the clinical interpretation, including implications for goals, maintenance, and continued services.",
     "",
     "P: Finalize the updated funder report, revise the treatment plan as indicated, and continue monitoring acquisition, maintenance, and behavior data to guide clinical decision-making.",
     "",
@@ -12265,6 +12283,14 @@ function generate97151Note() {
 }
 
 async function handleGenerate97151Note() {
+  const clientId = state.activeClientId;
+  await ensureClientSessionsLoaded(clientId);
+  if (clientId !== state.activeClientId) return;
+  const issue = reportSessionIssue();
+  if (issue) {
+    note97151Status.textContent = planNote97151Status.textContent = issue;
+    return;
+  }
   const note = generate97151Note();
   if (!confirmRegenerateNote("97151", note)) {
     note97151Status.textContent = "Regeneration canceled.";
@@ -13150,9 +13176,13 @@ function rerenderGraphSurfaces() {
 function handleGenerateFunderReport(event) {
   event.preventDefault();
   renderReportSummary();
-  syncParentTrainingReportFields();
+  const issue = reportSessionIssue();
+  if (issue) {
+    funderExportStatus.textContent = issue;
+    renderFunderReportPreview();
+    return;
+  }
   const client = currentClient();
-  const sessions = filteredReportSessions().slice().reverse();
   const values = new FormData(reportForm);
   renderFunderReportPreview();
   createAuditEvent({
@@ -13160,8 +13190,7 @@ function handleGenerateFunderReport(event) {
     clientId: client?.id,
     details: {
       startDate: values.get("startDate"),
-      endDate: values.get("endDate"),
-      sessions: sessions.length
+      endDate: values.get("endDate")
     }
   }).then(() => refreshAuditLog(false)).catch(() => {});
   funderExportStatus.textContent = "Report generated. Use Print report to save as PDF, or download a text/HTML copy.";
@@ -13324,12 +13353,22 @@ function blobToDataUrl(blob) {
   });
 }
 
-function filteredReportSessions() {
-  const startDate = reportForm.elements.startDate.value;
-  const endDate = reportForm.elements.endDate.value;
-  return currentSessions().filter((session) => (
-    (!startDate || session.date >= startDate) && (!endDate || session.date <= endDate)
-  ));
+function reportSessionIssue() {
+  const { startDate, endDate } = reportForm.elements;
+  if (!validReportDate(startDate.value) || !validReportDate(endDate.value) || startDate.value > endDate.value) {
+    return "Select a valid reporting period.";
+  }
+  if (state.sessionsLoadError) return "Session records could not be loaded.";
+  if (state.sessionsLoading || !hasFullClientSessions(state.activeClientId)) return "Loading session records…";
+  return "";
+}
+
+function currentReportSessionCounts(startDate = reportForm.elements.startDate.value, endDate = reportForm.elements.endDate.value) {
+  return reportSessionCounts(currentSessions(), currentClient(), startDate, endDate);
+}
+
+function filteredReportSessions(startDate = reportForm.elements.startDate.value, endDate = reportForm.elements.endDate.value) {
+  return reportSessionRecords(currentSessions(), state.activeClientId, startDate, endDate);
 }
 
 function reportTargetCount(sessions, context = null) {
@@ -13383,9 +13422,10 @@ function renderParentTrainingReportSummary(startDate, endDate, options = {}) {
 
   return `
     <div class="report-detail-grid">
-      <div><strong>Sessions completed</strong><span>${model.sessionCount}</span></div>
-      <div><strong>Average caregiver fidelity</strong><span>${model.sessionCount ? `${model.averageFidelity}%` : "No data"}</span></div>
-      <div><strong>Caregivers trained</strong><span>${escapeHtml(model.caregivers.join(", ") || "Not specified")}</span></div>
+      <div><strong>Parent-training records reviewed</strong><span>${model.sessionCount}</span></div>
+      <div title="${escapeHtml(completedSessionDisclosure)}"><strong>Sessions completed</strong><span>${model.completed}</span></div>
+      <div><strong>Average caregiver fidelity</strong><span>${model.averageFidelity !== null ? `${model.averageFidelity}%` : "No data"}</span></div>
+      <div><strong>Caregivers listed</strong><span>${escapeHtml(model.caregivers.join(", ") || "Not specified")}</span></div>
       <div><strong>Parent training focus</strong><span>${escapeHtml(model.focusAreas.join(", ") || "Not specified")}</span></div>
     </div>
     <section class="report-parent-training-summary">
@@ -13511,12 +13551,8 @@ function renderParentTrainingProgressSummary(value) {
 }
 
 function parentTrainingSessionsForRange(startDate, endDate) {
-  return currentSessions()
-    .filter((session) => (
-      session.serviceType === "parent-training"
-      && (!startDate || session.date >= startDate)
-      && (!endDate || session.date <= endDate)
-    ))
+  return filteredReportSessions(startDate, endDate)
+    .filter(isParentTrainingRecord)
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -13573,9 +13609,9 @@ function renderReportChartSection(container, sessions, kind, context = null) {
   if (kind === "skills") {
     drawSkillChartSet(sessions, container, "report-program-chart", true, context);
   } else if (kind === "behavior-overview") {
-    renderReportBehaviorOverviewChart(container, sessions, context);
+    renderReportBehaviorOverviewChart(container, sessions, context, reportSessionRecords(currentSessions(), state.activeClientId).reverse());
   } else if (kind === "behavior-details") {
-    const allBehaviorSeries = behaviorChartSeries(currentSessions().slice().reverse(), context?.behaviors);
+    const allBehaviorSeries = behaviorChartSeries(reportSessionRecords(currentSessions(), state.activeClientId).reverse(), context?.behaviors);
     drawBehaviorChartSet(sessions, container, "report-behavior-chart", {
       range: {
         startDate: reportForm.elements.startDate.value,
@@ -13590,7 +13626,7 @@ function renderReportChartSection(container, sessions, kind, context = null) {
     drawParentTrainingChartSet(sessions, container, "report-parent-training-chart", {
       readOnly: true, context,
       reportField: "parentTrainingSummary",
-      emptyMessage: "No parent training graph data were collected during this reporting period."
+      emptyMessage: "No parent-training observations are available to graph during this reporting period."
     });
   }
   const period = [reportForm.elements.startDate.value, reportForm.elements.endDate.value];
@@ -13605,7 +13641,7 @@ function renderReportChartSection(container, sessions, kind, context = null) {
   }
 }
 
-function renderReportBehaviorOverviewChart(container, sessions, context = null) {
+function renderReportBehaviorOverviewChart(container, sessions, context = null, history = sessions) {
   container.innerHTML = `
     <article class="chart-panel">
       <h4>Behavior observations</h4>
@@ -13615,7 +13651,7 @@ function renderReportBehaviorOverviewChart(container, sessions, context = null) 
   const behaviorCanvas = container.querySelector("#report-behavior-chart");
   if (!behaviorCanvas) return;
   const behaviorSeries = behaviorChartSeries(sessions, context?.behaviors);
-  const allBehaviorSeries = behaviorChartSeries(currentSessions().slice().reverse(), context?.behaviors);
+  const allBehaviorSeries = behaviorChartSeries(history, context?.behaviors);
   const behaviorOverviewGraphKey = graphTrendKey("behavior", "overview");
   const behaviorOverviewPhaseConfig = context ? snapshotPhaseConfig(context, behaviorOverviewGraphKey) : graphPhaseConfig(behaviorOverviewGraphKey, behaviorSeries);
   drawBehaviorMeasurementChart(behaviorCanvas, behaviorSeries, {

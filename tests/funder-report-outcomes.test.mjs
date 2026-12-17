@@ -63,6 +63,14 @@ test("funder preview and exports retain separate clinical series and omit pooled
     {targetId:"later", independence:0, trials:4, correct:0},
     {targetId:"legacy", historicalImportMeasurementType:"percentage", independence:0}
   );
+  Object.assign(sessions[1], {noteStatus:"finalized", finalized:true, soapNote:"Signed session note.", startTime:"09:00", endTime:"10:00"});
+  sessions.push(
+    structuredClone(sessions[0]),
+    {id:"assessment", clientId:"c", agency:client.agency, serviceType:"97151", date:day(1), noteStatus:"draft"},
+    {id:"probe", clientId:"c", agency:client.agency, serviceType:"97155", date:day(1), clinicalDataOnly:true},
+    {id:"caregiver", clientId:"c", agency:client.agency, serviceType:"97156", date:day(1), noteStatus:"draft"},
+    {id:"outside", clientId:"c", agency:client.agency, serviceType:"97153", date:day(366)}
+  );
   const originalPrograms = structuredClone(programs);
   await writeFile(process.env.DB_PATH, JSON.stringify({ clients: [client], sessions, users: [], auditLog: [] }));
   const { createAppServer } = await import("../server.js");
@@ -79,8 +87,17 @@ test("funder preview and exports retain separate clinical series and omit pooled
   const report = page.locator(".report-document");
   await report.getByText("Sessions reviewed", { exact: true }).waitFor();
   const stats = report.locator(".report-stat-grid");
-  assert.deepEqual(await stats.locator("span").allTextContents(), ["Sessions reviewed", "Targets with data"]);
-  assert.deepEqual(await stats.locator("strong").allTextContents(), ["2", "3"]);
+  assert.deepEqual(await stats.locator("span").allTextContents(), ["Sessions reviewed", "Sessions completed", "Targets with data"]);
+  assert.deepEqual(await stats.locator("strong").allTextContents(), ["5", "1", "3"]);
+  const dashboard = page.locator("#report-client-summary div").filter({hasText:"Sessions reviewed"});
+  assert.equal(await dashboard.locator("strong").textContent(), "5");
+  const completed = page.locator("#report-client-summary div").filter({hasText:"Sessions completed"});
+  assert.equal(await completed.locator("strong").textContent(), "1");
+  assert.equal(await report.locator(".report-detail-grid div").filter({hasText:"Sessions completed"}).locator("span").textContent(), "0");
+  const progress = "includes 5 documented session records. Sessions completed: 1.";
+  assert.ok((await report.innerText()).includes(progress));
+  assert.match(await report.innerText(), /review included 1 parent-training record/);
+  assert.doesNotMatch(await report.innerText(), /sessions were completed|completed sessions require both/i);
   const pooled = /average (?:skill |target )?independence|total behavior (?:frequency|incidents)/i;
   assert.doesNotMatch(await report.innerText(), pooled);
   assert.doesNotMatch(await page.locator('textarea[name="progressSummary"]').inputValue(), pooled);
@@ -112,6 +129,8 @@ test("funder preview and exports retain separate clinical series and omit pooled
   await page.locator("#download-funder-html").click();
   const html = await readFile(await (await downloaded).path(), "utf8");
   assert.doesNotMatch(html, pooled);
+  assert.ok(html.includes(progress));
+  assert.match(html, /<strong>5<\/strong><span>Sessions reviewed<\/span>/);
   for (const plot of previewPlots) assert.ok(html.includes(plot.image));
   const seriesData = canvas => ({
     values: canvas.__clinicalGraphLayout.observationAnchors.map(anchor => anchor.point.y),
@@ -144,10 +163,75 @@ test("funder preview and exports retain separate clinical series and omit pooled
       .map(node=>[getComputedStyle(node).display,getComputedStyle(node).breakInside]);
   });
   assert.deepEqual(pagination,Array(4).fill(["block","auto"]));
+  assert.ok((await report.innerText()).includes(progress));
   assert.ok((await page.pdf()).subarray(0, 5).equals(Buffer.from("%PDF-")));
+  await page.emulateMedia({media:"screen"});
+  await page.locator("#save-funder-report").click();
+  await page.waitForFunction(() => document.querySelector("#funder-export-status").textContent.includes("Draft saved"));
+  await page.reload();
+  await report.getByText("Sessions reviewed", {exact:true}).waitFor();
+  assert.ok((await report.innerText()).includes(progress));
+  assert.equal(await dashboard.locator("strong").textContent(), "5");
   const stored = JSON.parse(await readFile(process.env.DB_PATH, "utf8"));
   assert.deepEqual(stored.clients[0].profile.graphPhaseLines,client.profile.graphPhaseLines);
+  const draft = stored.clients[0].profile.funderReport;
+  assert.equal(draft.clinicalSnapshot.reportingPeriod.startDate, draft.startDate);
+  assert.equal(draft.clinicalSnapshot.reportingPeriod.endDate, draft.endDate);
+  assert.ok(draft.progressSummary.includes(progress));
   assert.deepEqual(stored.sessions, sessions);
   assert.deepEqual(stored.clients[0].programs, originalPrograms);
   assert.deepEqual(stored.clients[0].planChangeLog, history);
+  await page.locator("#report-section-97151 > summary").click();
+  await page.locator("#generate-97151-note").click();
+  await page.waitForFunction(() => document.querySelector("#note-97151").value.includes("review covered 5 session records"));
+  assert.match(await page.locator("#note-97151").inputValue(), /Sessions completed: 1\./);
+  assert.doesNotMatch(await page.locator("#note-97151").inputValue(), /completed a 97151/i);
+
+  await page.waitForFunction(() => document.querySelector("#note-97151-status").textContent.includes("note generated"));
+
+  for (const copy of [1, 2]) {
+    for (const finalized of [true, false]) {
+      await t.test(`same-day parent session ${copy} with ${finalized ? "finalized" : "draft"} SOAP`, async () => {
+        const response = await page.request.post(url + "/api/sessions", {data:{
+          clientId:"c", date:day(1), serviceType:"parent-training", therapist:"Synthetic clinician",
+          providerSignature:"Synthetic clinician", setting:"Clinic", startTime:"10:00", endTime:"11:00",
+          soapNote:"Synthetic session note.", parentGoals:[{goalName:"Synthetic goal", targetName:"Example"}]
+        }});
+        assert.equal(response.status(), 201);
+        let record = await response.json();
+        if (finalized) {
+          const result = await page.request.put(url + "/api/sessions/" + record.id + "/note", {data:{action:"finalize"}});
+          assert.equal(result.status(), 200);
+          record = await result.json();
+          assert.ok(record.finalizedAt && record.finalizedBy && record.finalizedSnapshot);
+        }
+        assert.equal(record.finalized, finalized);
+        assert.equal(record.noteStatus, finalized ? "finalized" : "draft");
+      });
+    }
+  }
+  await page.reload();
+  await report.getByText("Sessions reviewed", {exact:true}).waitFor();
+  assert.equal(await dashboard.locator("strong").textContent(), "9");
+  assert.equal(await completed.locator("strong").textContent(), "3");
+  assert.ok((await report.innerText()).includes("includes 9 documented session records."));
+  assert.deepEqual(await stats.locator("strong").allTextContents(), ["9", "3", "3"]);
+  assert.match(await report.innerText(), /review included 5 parent-training records/);
+  assert.equal(await report.locator(".report-detail-grid div").filter({hasText:"Sessions completed"}).locator("span").textContent(), "2");
+  assert.match(await page.locator('textarea[name="parentTrainingSummary"]').inputValue(), /Sessions completed: 2\./);
+  const auditResponse = page.waitForResponse(response => response.url().endsWith("/api/audit") && response.request().method() === "POST");
+  await page.getByRole("button", {name:"Generate funder report", exact:true}).click();
+  await auditResponse;
+  const logged = JSON.parse(await readFile(process.env.DB_PATH, "utf8")).auditLog.find(entry => entry.action === "funder-report-generated");
+  assert.equal(logged.details.sessionsReviewed, 9);
+  assert.equal(logged.details.completedSessions, 3);
+  // Older callers can send a stale row count. The audit uses the stored records.
+  const replay = await page.request.post(url + "/api/audit", {data:{
+    action:"funder-report-generated", clientId:"c",
+    details:{startDate:draft.startDate, endDate:draft.endDate, sessions:12, completedSessions:9}
+  }});
+  assert.equal(replay.status(), 201);
+  const audited = JSON.parse(await readFile(process.env.DB_PATH, "utf8")).auditLog.filter(entry => entry.action === logged.action);
+  assert.equal(audited.length, 2);
+  assert.deepEqual(audited[0].details, audited[1].details);
 });

@@ -79,7 +79,7 @@ test('parent-training summary deduplicates goals and caregivers across sessions'
   assert.deepEqual(model.masteredGoalsDuringPeriod.map(parentTrainingGoalLabel), [
     'Caregiver will prompt toilet routine consistently - Deliver visual prompt before transition'
   ]);
-  assert.match(model.summaryText, /2 parent-training sessions were completed/i);
+  assert.match(model.summaryText, /review included 2 parent-training records/i);
   assert.match(model.recommendationText, /generalization|coaching|maintenance/i);
 });
 
@@ -96,12 +96,12 @@ test('parent-training summary provides clean empty state when no sessions exist'
   });
 
   assert.equal(model.sessionCount, 0);
-  assert.equal(model.averageFidelity, 0);
+  assert.equal(model.averageFidelity, null);
   assert.deepEqual(model.caregivers, []);
   assert.equal(model.activeGoals.length, 1);
   assert.equal(model.masteredGoals.length, 0);
-  assert.equal(model.summaryText, 'No parent-training sessions were documented during this reporting period.');
-  assert.match(model.recommendationText, /Resume caregiver-training sessions/i);
+  assert.equal(model.summaryText, 'No eligible parent-training records were available for review during this reporting period.');
+  assert.match(model.recommendationText, /Review available caregiver-training documentation/i);
 });
 
 test('parent-training goal label stays readable when one side is missing', () => {
