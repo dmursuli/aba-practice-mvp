@@ -890,3 +890,25 @@ test("a dated mastery decision counts once in-period even when the target later 
   assert.deepEqual(model.masteredTargetsDuringPeriod.map(t=>t.targetId),["t"]);
   assert.deepEqual(model.totals,{masteredGoals:0,masteredTargets:1,activeTargets:1,onHoldTargets:1,totalTargets:2});
 });
+
+const aprilMasteryEvent = {
+  type: "program-status-changed", programId: "goal", toStatus: "mastered", date: "2026-04-12"
+};
+for (const [label, program, events, expectedGoals] of [
+  ["remains mastered", {status: "mastered", masteredDate: "2026-04-12"}, [], 1],
+  ["later reopened", {status: "active", masteredDate: "2026-04-01"}, [], 1],
+  ["later placed on hold", {status: "paused", masteredDate: "2026-04-30"}, [], 1],
+  ["mastered before period", {status: "mastered", masteredDate: "2026-03-31", statusChangedAt: "2026-04-10"}, [], 0],
+  ["target mastery alone", {status: "active", statusChangedAt: "2026-04-12"}, [], 0],
+  ["duplicate mastery events", {status: "paused"}, [aprilMasteryEvent, {...aprilMasteryEvent}], 1]
+]) {
+  test(`FR-004 goal mastery: ${label}`, () => {
+    const model = summarizeSkillAcquisitionReport({
+      programs: [{id: "goal", ...program, targets: [{id: "target", status: "mastered", masteredDate: "2026-04-12"}]}],
+      planChangeLog: events, startDate: "2026-04-01", endDate: "2026-04-30"
+    });
+    assert.deepEqual(model.masteredGoalsDuringPeriod.map(goal => goal.programId), expectedGoals ? ["goal"] : []);
+    assert.equal(model.totals.masteredGoals, model.masteredGoalsDuringPeriod.length);
+    assert.equal(model.totals.masteredTargets, 1);
+  });
+}

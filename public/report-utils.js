@@ -301,7 +301,12 @@ export function summarizeSkillAcquisitionReport({
       domain: sanitizeText(program?.domain || "General"),
       objective: sanitizeText(program?.objective),
       status: programStatus,
-      masteredDate: explicitMasteryDate(program)
+      masteredDate: explicitMasteryDate({
+        masteredDate: program?.masteredDate,
+        masteryDate: program?.masteryDate,
+        masteredAt: program?.masteredAt,
+        maintenanceDate: programStatus === "mastered" ? program?.maintenanceDate : ""
+      })
         || firstChangeDate(planChangeLog, (change) => (
           change?.type === "program-status-changed"
           && change?.toStatus === "mastered"
@@ -371,7 +376,7 @@ export function summarizeSkillAcquisitionReport({
 
   goalMap.forEach((goal, key) => {
     if (goalChangeMap.has(key)) return;
-    if (goal.status === "mastered" && isDateInRange(goal.masteredDate, startDate, endDate)) {
+    if (isDateInRange(goal.masteredDate, startDate, endDate)) {
       goalChangeMap.set(key, goal);
     }
   });
