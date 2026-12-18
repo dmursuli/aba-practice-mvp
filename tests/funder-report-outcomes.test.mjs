@@ -44,6 +44,10 @@ test("funder preview and exports retain separate clinical series and omit pooled
     {id:"treatment-"+id, date:day(1), label:"Treatment",phaseType:"userTreatmentOverride",source:"user"},
     {id:"annotation-"+id, date:day(1), label:"Setting change",phaseType:"environmental",source:"user"}
   ]]));
+  // One graph has a setting annotation but no clinical phase boundary.
+  client.profile.graphPhaseLines["behavior:b1"].shift();
+  sessions[0].behaviors[1].phase = "intervention"; // Ambiguous legacy import.
+  Object.assign(sessions[1].behaviors[1], {phase:"intervention", phaseDocumented:true});
   // An unmeasured row can precede a real zero for the same target.
   sessions[0].programs[0].targets.unshift({targetId:"measured-later", independence:null});
   sessions[0].programs[0].targets.push(
@@ -108,7 +112,7 @@ test("funder preview and exports retain separate clinical series and omit pooled
   const readPlots = () => details.locator("canvas").evaluateAll(nodes=>nodes.map(canvas=>{
     const {series,options}=canvas.__clinicalGraphRenderState;
     return {name:series[0].name, unit:options.yLabel, values:series[0].points.map(p=>p.y),
-      phases:series[0].points.map(p=>p.phase), boundary:options.treatmentPhaseLine.date,
+      phases:canvas.__clinicalGraphLayout.observationAnchors.map(a=>a.point.effectiveProgramPhase), boundary:options.treatmentPhaseLine?.date ?? null,
       markers:canvas.__clinicalGraphLayout.events.map(e=>e.id), image:canvas.toDataURL()};
   }));
   const previewPlots = await readPlots();
@@ -119,8 +123,8 @@ test("funder preview and exports retain separate clinical series and omit pooled
     ["Mixed measures","Intensity (scale unspecified)",[3]]
   ]);
   for (const [i,p] of previewPlots.entries()) {
-    assert.deepEqual(p.phases,i>=3?["intervention"]:["baseline","intervention"]);
-    assert.equal(p.boundary,day(1));
+    assert.deepEqual(p.phases,i===1?[null,"intervention"]:i>=3?["intervention"]:["baseline","intervention"]);
+    assert.equal(p.boundary,i===1?null:day(1));
     assert.ok(p.markers.includes("annotation-b"+Math.min(i,2)));
   }
   assert.equal((await details.innerText()).match(/different measurement types/g)?.length,1);

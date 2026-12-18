@@ -880,3 +880,13 @@ test("report workflow source wires draft save, preview rendering, and compact an
   assert.match(serverSource, /parentTrainingRecommendations: textField\("parentTrainingRecommendations"\)/);
   assert.match(serverSource, /dischargeMaladaptiveBehaviors: textField\("dischargeMaladaptiveBehaviors"\)/);
 });
+
+test("a dated mastery decision counts once in-period even when the target later reopens", () => {
+  const change = {type:"target-status-changed",programId:"p",targetId:"t",toStatus:"mastered",date:"2026-05-01"};
+  const model = summarizeSkillAcquisitionReport({
+    programs:[{id:"p",status:"active",targets:[{id:"t",status:"active"},{id:"prior",status:"mastered",masteredDate:"2026-04-30"},{id:"hold",status:"paused"}]}],
+    planChangeLog:[change,change],startDate:"2026-05-01",endDate:"2026-05-31"
+  });
+  assert.deepEqual(model.masteredTargetsDuringPeriod.map(t=>t.targetId),["t"]);
+  assert.deepEqual(model.totals,{masteredGoals:0,masteredTargets:1,activeTargets:1,onHoldTargets:1,totalTargets:2});
+});

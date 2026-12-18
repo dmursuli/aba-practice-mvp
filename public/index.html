@@ -1869,8 +1869,8 @@ Focused ABA Treatment. Focused ABA generally ranges from 10-25 hours per week of
           <details id="report-graph-picker" class="report-accordion">
             <summary>Graphs to include in report</summary>
             <p>Choose graphs for the selected reporting period. Behavior measure selections also apply to the overview. Save the draft to keep your choices.</p>
-            <fieldset hidden><legend>Behavior measures</legend><div data-graph-choices="behavior-details"></div></fieldset>
-            <fieldset hidden><legend>Behavior overview graphs</legend><div data-graph-choices="behavior-overview"></div></fieldset>
+            <label>Behavior Reduction graph dates<select id="report-behavior-range"><option value="authorization">Authorization period</option><option value="history">Entire treatment history</option></select></label>
+            <fieldset hidden><legend>Behavior Reduction graphs</legend><div data-graph-choices="behavior-details"></div></fieldset>
             <fieldset hidden><legend>Skill acquisition programs</legend><div data-graph-choices="skills"></div></fieldset>
             <fieldset hidden><legend>Parent Training goals</legend><div data-graph-choices="parent-training"></div></fieldset>
           </details>
@@ -2326,7 +2326,8 @@ Focused ABA Treatment. Focused ABA generally ranges from 10-25 hours per week of
         <label class="behavior-phase-selector">
           Phase
           <select data-field="phase">
-            <option value="intervention">Intervention</option>
+            <option value="">Unknown</option>
+            <option value="treatment">Treatment</option>
             <option value="baseline">Baseline</option>
           </select>
         </label>

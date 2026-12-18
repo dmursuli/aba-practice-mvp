@@ -20,6 +20,21 @@ async function login(name='admin',password='admin123'){const result=await reques
 const payload=()=>({fields:{date:'2026-10-06',therapist:'RBT',setting:'home',startTime:'09:00',endTime:'',notes:'',providerSignature:'',providerCredential:''},programs:[{programId:'p1',targetId:'t1',dataCollectionType:'percent_correct',trials:'0',correct:'0',incorrect:'0',promptLevel:'verbal',phase:'intervention',responseHistory:['correct','incorrect']}],behaviors:[{behaviorId:'b1',frequency:0,duration:'',intensity:'',phase:'intervention'}]});
 const completePayload=()=>({clientId:'c1',date:'2026-10-06',therapist:'RBT',setting:'home',startTime:'09:00',endTime:'11:00',caregiverPresent:false,caregiverTraining:false,affect:'engaged',transitions:'typical',barriers:'none',barrierText:'',notes:'done',providerSignature:'RBT',providerCredential:'RBT',programs:[{programId:'p1',targets:[{targetId:'t1',dataCollectionType:'percent_correct',trials:2,correct:1,incorrect:1,promptLevel:'verbal',phase:'intervention'}]}],behaviors:[{behaviorId:'b1',frequency:0,duration:'',intensity:'',phase:'intervention'}],soapNote:'SOAP'});
 
+test('native behavior session writes distinguish an explicit Treatment selection from the legacy default',async()=>{
+  const cookie=await login();
+  for(const [input,phase,documented] of [
+    [{phase:'treatment'},'intervention',true], [{phase:'intervention',phaseDocumented:true},'intervention',true],
+    [{phase:'intervention'},'intervention',undefined], [{phase:'baseline'},'baseline',undefined], [{},null,undefined]
+  ]){
+    const session=completePayload();
+    session.behaviors=[{behaviorId:'b1',frequency:0,...input}];
+    const result=await request('/api/sessions',{method:'POST',cookie,body:session});
+    assert.equal(result.response.status,201);
+    const row=result.json.behaviors[0];
+    assert.deepEqual([row.frequency,row.phase,row.phaseDocumented],[0,phase,documented]);
+  }
+});
+
 test('create/update/reload preserves incomplete fields, genuine zeros, observations, prompt and undo state',async()=>{
   const cookie=await login();let result=await request('/api/session-drafts',{method:'POST',cookie,body:{clientId:'c1',serviceType:'97153',payload:payload()}});
   assert.equal(result.response.status,201);const draft=result.json;

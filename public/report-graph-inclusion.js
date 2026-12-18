@@ -3,7 +3,7 @@ import { behaviorMeasurementLabel, buildBehaviorMeasurementAnalysis } from "./be
 
 // Apply draft presentation choices after the normal chart builder has resolved
 // units, phases and annotations. All callers supply a report-only container.
-export function applyReportGraphInclusion(container, kind, period, excluded, renderAnalysis) {
+export function applyReportGraphInclusion(container, kind, period, excluded, renderAnalysis, rangeLabel = "Authorization period") {
   const choices = new Map();
   const repeats = new Map();
   function choice(parts, label, list = true) {
@@ -34,7 +34,6 @@ export function applyReportGraphInclusion(container, kind, period, excluded, ren
     for (const plot of plots) {
       const rendered = plot.__clinicalGraphRenderState;
       if (!rendered?.series.length) continue;
-      const parts = [];
       const visible = rendered.series.filter(item => {
         const point = item.points[0];
         const id = ["behavior", item.meta.behaviorId, point.measurementType];
@@ -44,26 +43,16 @@ export function applyReportGraphInclusion(container, kind, period, excluded, ren
           // Scope anonymous legacy points to their session and observed value.
           id.push(point.sessionId);
           if (point.observationId) id.push("id", point.observationId);
-          else id.push("legacy", point.x, point.y, point.phase);
+          else id.push("legacy", point.x, point.y, point.phase || "intervention");
           const signature = JSON.stringify(id);
           const occurrence = (repeats.get(signature) || 0) + 1;
           repeats.set(signature, occurrence);
           id.push(occurrence);
           label += ` (${point.x}, ${point.y}${occurrence > 1 ? ", #" + occurrence : ""})`;
         }
-        parts.push({ id, label });
         return choice(id, label, !overview);
       });
-      // Combined overviews keep their own checkbox. Individual behavior
-      // exclusions also apply to copies of the measure inside an overview.
-      let show = true;
-      if (overview) {
-        const combined = parts.length > 1;
-        const id = combined ? ["combined", rendered.series[0].points[0].measurementType] : parts[0].id;
-        const label = combined ? "Behavior observations — " + rendered.options.yLabel : parts[0].label;
-        show = choice(["overview", ...id], label);
-      }
-      if (!show || !visible.length) {
+      if (!visible.length) {
         removed = true;
         const split = plot.closest("section[data-behavior-measurement-panel]");
         if (split) split.remove();
@@ -88,7 +77,7 @@ export function applyReportGraphInclusion(container, kind, period, excluded, ren
       const series = remaining.flatMap(state => state.series);
       panel.querySelector(".graph-legend")?.remove();
       const analysis = buildBehaviorMeasurementAnalysis(series, remaining[0].options);
-      panel.querySelector("[data-behavior-analysis]").innerHTML = renderAnalysis(analysis, { rangeLabel: "Authorization period" });
+      panel.querySelector("[data-behavior-analysis]").innerHTML = renderAnalysis(analysis, { rangeLabel });
     }
   }
   return choices;

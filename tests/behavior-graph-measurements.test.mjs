@@ -112,7 +112,7 @@ async function fixture(t) {
     const visibleBehaviorIds=()=>['b','c'];
     const graphTrendKey=(prefix,id)=>prefix+':'+id;
     const trendLineEnabled=()=>true;
-    const graphPhaseConfig=()=>({treatmentPhaseLine:{date:'2026-04-02'},phaseMarkers:[]});
+    const graphPhaseConfig=()=>({treatmentPhaseLine:window.testPhaseConfig ? window.testPhaseConfig.treatmentPhaseLine : {date:'2026-04-02'},phaseMarkers:[]});
     const renderCustomPhaseLineManager=()=>'';
     const renderBehaviorDataManagerMarkup=()=>'';
     const anySeriesDataBeforeRange=()=>false;
@@ -128,7 +128,7 @@ async function fixture(t) {
     };
     window.renderSnapshot=records=>{
       sessions=records;
-      const context=sanitizeClinicalSnapshot({version:1,behaviors:[{id:'b',name:'Captured retired behavior',status:'inactive'}],phases:{'behavior:b':{treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]},'behavior:overview':{treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]}}});
+      const context=sanitizeClinicalSnapshot({version:1,behaviors:[{id:'b',name:'Captured retired behavior',status:'inactive'}],phases:{'behavior:b':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]},'behavior:overview':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]}}});
       drawBehaviorChartSet(records,document.querySelector('#charts'),'report-behavior-test',{context,visibleBehaviorIds:['b']});
       renderReportBehaviorOverviewChart(document.querySelector('#overview'),records,context);
     };
@@ -208,17 +208,85 @@ test('out-of-order imported rows and same-session repeats retain dates, phase an
   data[2].behaviors[0].phase='baseline';
   data[0].behaviors.push({behaviorId:'b',measurementType:'rate',frequency:0});
   data[1].behaviors.push({behaviorId:'b',count:7});
-  const expected=[['Frequency',[[0,'baseline'],[20,'intervention'],[7,'intervention'],[40,'intervention']]],
-    ['Rate (denominator unspecified)',[[0,'intervention']]]];
   for(const render of ['render','renderSnapshot']){
+    const april2Phase=render==='render'?'intervention':'baseline';
+    const expected=[['Frequency',[[0,'baseline'],[20,april2Phase],[7,april2Phase],[40,'intervention']]],
+      ['Rate (denominator unspecified)',[[0,'intervention']]]];
     await page.evaluate(([render,data])=>window[render](data),[render,data]);
     for(const selector of ['#charts','#overview']){
       const plots=await page.locator(selector+' canvas').evaluateAll(nodes=>nodes.map(node=>{
         const {options,series}=node.__clinicalGraphRenderState;
-        return [options.yLabel,series[0].points.map(p=>[p.y,p.phase]),options.treatmentPhaseLine.date];
+        return [options.yLabel,node.__clinicalGraphLayout.observationAnchors.map(({point})=>[point.y,point.effectiveProgramPhase]),options.treatmentPhaseLine.date];
       }));
       assert.deepEqual(plots.map(p=>p.slice(0,2)),expected);
       assert.ok(plots.every(p=>p[2]===(render==='render'?'2026-04-02':'2026-04-03')));
     }
   }
+});
+
+test('regular and snapshot graphs retain documented phases and unclassified measurements across reporting ranges',async t=>{
+  const page=await fixture(t);
+  const data=records(Array(5).fill('frequency'));
+  for (const session of data) session.source='historical_import';
+  data[0].behaviors[0].phase='baseline';
+  Object.assign(data[1].behaviors[0],{phase:'intervention',phaseDocumented:true});
+  data[2].behaviors[0].phase='intervention'; // Original importer also wrote this for a blank cell.
+  data[3].source='native';
+  Object.assign(data[3].behaviors[0],{phase:'intervention',measurementType:'frequency'});
+  delete data[3].behaviors[0].historicalImportMeasurementType;
+  data[4].behaviors[0].frequency=null;
+  const observations=async selector=>page.locator(selector+' canvas').evaluate(canvas=>({
+    points:canvas.__graphInspection.groups.flatMap(g=>g.entries).filter(e=>e.kind==='observation').map(e=>[e.value,e.phase]),
+    boundaries:canvas.__clinicalGraphLayout.events.map(e=>e.id)
+  }));
+  for (const render of ['render','renderSnapshot']) {
+    for (const [boundary,eligible,expected] of [
+      [null,data,[[0,'baseline'],[20,'intervention'],[40,null],[60,null]]],
+      [{date:'2026-04-02',id:'automatic',sourceType:'autoTreatment'},data,[[0,'baseline'],[20,'intervention'],[40,null],[60,null]]],
+      [{date:'2026-04-02',id:'saved',sourceType:'userTreatmentOverride'},data.slice(2),[[40,'intervention'],[60,'intervention']]]
+    ]) {
+      await page.evaluate(([render,records,treatmentPhaseLine])=>{
+        window.testPhaseConfig={treatmentPhaseLine,phaseMarkers:[]};
+        window[render](records);
+      },[render,eligible,boundary]);
+      for(const selector of ['#charts','#overview']){
+        const plot=await observations(selector);
+        assert.deepEqual(plot.points,expected);
+        assert.deepEqual(plot.boundaries,[]);
+      }
+    }
+  }
+});
+
+test('a saved transition retains its label when a documented observation contradicts a region heading',async t=>{
+  const page=await fixture(t);
+  const data=records(['frequency','frequency','frequency']);
+  data[0].behaviors[0].phase='Treatment';
+  const labels=await page.evaluate(data=>{
+    const drawn=[];
+    const original=CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText=function(text,...args){
+      drawn.push(text);
+      return original.call(this,text,...args);
+    };
+    window.testPhaseConfig={treatmentPhaseLine:{date:'2026-04-02',label:'Treatment'},phaseMarkers:[]};
+    return ['render','renderSnapshot'].map(view=>{
+      drawn.length=0;
+      window[view](data);
+      return drawn.filter(text=>['Baseline','Treatment'].includes(text));
+    });
+  },data);
+  for(const view of labels) {
+    assert.ok(view.includes('Treatment'));
+    assert.ok(!view.includes('Baseline'));
+  }
+});
+
+test('documented behavior observations control phase statistics and unknowns remain outside phase means',()=>{
+  const data=series(Array(5).fill('frequency'),[0,4,8,12,90]);
+  ['Baseline','Treatment','Treatment','Treatment',null].forEach((phase,i)=>{data[0].points[i].phase=phase;});
+  const result=buildBehaviorMeasurementAnalysis(data).analyses[0];
+  assert.deepEqual([result.baselineLevel,result.treatmentLevel,result.currentLevel,result.treatmentObservationCount],[0,8,12,3]);
+  const conflict=buildBehaviorMeasurementAnalysis(data,{treatmentPhaseLine:{date:'2026-03-31'}}).analyses[0];
+  assert.equal(conflict.baselineLevel,0);
 });

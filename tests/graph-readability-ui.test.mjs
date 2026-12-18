@@ -68,7 +68,7 @@ async function fixture(t) {
   t.after(() => page.close());
   await page.route('**/*', route => route.abort());
   await page.setContent(`<style>${css}</style><main class="graphs-shell" data-view-panel="graphs"><section class="graphs-panel"><article class="chart-panel"><canvas id="chart"></canvas></article></section></main>`);
-  await page.addScriptTag({ type:'module', content:source.replace('import { graphNumericValue } from "./graph-values.js";', valuesSource) + '\nwindow.draw = drawLineChart;' });
+  await page.addScriptTag({ type:'module', content:source.replace(/^import .* from "\.\/graph-values\.js";$/m, valuesSource) + '\nwindow.draw = drawLineChart;' });
   await page.waitForFunction(() => window.draw);
   return page;
 }

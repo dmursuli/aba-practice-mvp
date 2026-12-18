@@ -5,7 +5,7 @@ import { sanitizeClinicalSnapshot, snapshotPhaseConfig, reportSnapshotDisclosure
 import { recordParentPhaseDecision, recordProgramClinicalAction, discardSessionDraft, assignClientProvider, cancelAppointment, completeSessionDraft, createAppointment, createProviderAvailability, createProviderZones, createRecurringSeries, createAuditEvent, createClient, createClientServiceLocation, createRbtFidelityObservation, createSession, createSessionDraft, createUser, deactivateClientServiceLocation, deactivateProviderAvailability, deactivateProviderZones, deleteClient, deleteClientDocument, deleteSession, deleteSessionBehaviorData, deleteSessionParentGoalData, deleteSessionTargetData, findSchedulingProviderMatches, getAppointment, getAppointmentOptions, getAppointments, getAuditLog, getClientAssignments, getClientSessions, getClientTargetReviews, getCurrentUser, getData, getHistoricalImportBatches, getHistoricalImportDuplicateMetadata, getPracticeBackup, getProviderAvailability, getProviderAvailabilityProfiles, getProviderZoneProfiles, getProviderZones, getRbtFidelityHistory, getRecoverableDrafts, getSchedulingCapacity, getSessionDraft, getUsers, getVisibleSessions, importHistoricalData, listSessionDrafts, login, logout, preserveDrafts, removeClientProvider, resendSignInCode, restorePracticeBackup, rollbackHistoricalImport, setPrimaryClientServiceLocation, setupVerificationEmail, touchSession, updateAppointment, updateProviderAvailability, updateProviderZones, updateRecurringEntireSeriesFuture, updateRecurringThisAndFuture, updateClientGraphPhaseLines, updateClientPlan, updateClientProfile, updateClientServiceLocation, updateClientWorkflow, updateNote, updateSessionDraft, updateUser, uploadClientDocument, verifySignInCode } from "./api.js";
 import { clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
 import { graphScopeVisibility } from "./graph-ui.js";
-import { graphNumericValue } from "./graph-values.js";
+import { graphNumericValue, documentedBehaviorPhase, normalizeBehaviorPhase } from "./graph-values.js";
 import { historicalProgramDates, buildSkillMeasurementChart, recoverSkillEntries, skillIntroductionDates, skillObservationValue, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
 import { behaviorObservationValues, behaviorMeasurementGate, behaviorMeasurementLabel, drawBehaviorMeasurementChart, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
 import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
@@ -1640,7 +1640,7 @@ async function handleHistoricalImportCsvSelected(event) {
       date: row.date || "",
       value: row.value ?? "",
       denominator: row.denominator || "",
-      phase: row.phase || "",
+      phase: currentHistoricalImportDataType() === "behavior" ? normalizeBehaviorPhase(row.phase) || "" : row.phase || "",
       setting: row.setting || currentClient()?.defaultSetting || "",
       notes: row.notes || ""
     }));
@@ -2331,7 +2331,8 @@ function addBehaviorRow(behaviorId = "", values = {}) {
   row.querySelector('[data-field="frequency"]').value = values.frequency ?? 0;
   row.querySelector('[data-field="duration"]').value = values.duration || "";
   row.querySelector('[data-field="intensity"]').value = values.intensity || "";
-  row.querySelector('[data-field="phase"]').value = values.phase || "intervention";
+  const phase = documentedBehaviorPhase(values);
+  row.querySelector('[data-field="phase"]').value = phase === "intervention" ? "treatment" : phase || "";
   row.querySelector("[data-remove]").addEventListener("click", () => {
     row.remove();
     refreshBehaviorAvailability();
@@ -3646,7 +3647,7 @@ function hasMeaningfulSessionDraft(draft) {
     Number(row.frequency || 0) > 0
     || String(row.duration || "").trim()
     || String(row.intensity || "").trim()
-    || String(row.phase || "intervention") !== "intervention"
+    || Boolean(row.phase)
   ));
   if (meaningfulBehaviorRows) return true;
 
@@ -3980,7 +3981,8 @@ function normalizeBehavior(behavior) {
     frequency: Number(behavior.frequency || 0),
     duration: behavior.duration || "",
     intensity: behavior.intensity || "",
-    phase: behavior.phase === "baseline" ? "baseline" : "intervention"
+    phase: normalizeBehaviorPhase(behavior.phase),
+    ...(documentedBehaviorPhase(behavior) === "intervention" && { phaseDocumented: true })
   };
 }
 
@@ -4223,7 +4225,7 @@ function renderHistoricalImportRows() {
       </td>
       <td>
         <select data-import-field="phase">
-          <option value="" ${!row.phase ? "selected" : ""}>Auto</option>
+          <option value="" ${!row.phase ? "selected" : ""}>${dataType === "behavior" ? "Unknown" : "Auto"}</option>
           <option value="baseline" ${row.phase === "baseline" ? "selected" : ""}>Baseline</option>
           <option value="intervention" ${row.phase === "intervention" ? "selected" : ""}>Treatment</option>
         </select>
@@ -9625,6 +9627,7 @@ function graphPhaseConfig(graphKey, series = [], automaticMarkers = []) {
 
 function graphTreatmentPhaseLine(graphKey, series = []) {
   const override = treatmentPhaseRecordForGraph(graphKey);
+  if (graphKey.startsWith("behavior:") && ["auto", "autoTreatment"].includes(override?.source)) return null;
   if (override?.deleted) {
     return {
       id: override.id,
@@ -9706,7 +9709,7 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
         <div class="graph-phase-line-item graph-phase-line-item-treatment">
           <div>
             <strong>${escapeHtml(treatmentRecord.label || "Treatment")}</strong>
-            <span>Deleted - observations have no configured phase.</span>
+            <span>${graphKey.startsWith("behavior:") ? "Treatment boundary deleted." : "Deleted - observations have no configured phase."}</span>
             ${treatmentRecord.note ? `<p class="graph-phase-line-note">${escapeHtml(treatmentRecord.note)}</p>` : ""}
           </div>
           ${options.readOnly ? "" : `
@@ -9726,7 +9729,7 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
         <div class="graph-phase-line-item graph-phase-line-item-treatment">
           <div>
             <strong>${escapeHtml(treatmentLine.label || "Treatment")}</strong>
-            <span>Hidden - observations have no configured phase.</span>
+            <span>${graphKey.startsWith("behavior:") ? "Treatment boundary hidden." : "Hidden - observations have no configured phase."}</span>
             ${treatmentLine.note ? `<p class="graph-phase-line-note">${escapeHtml(treatmentLine.note)}</p>` : ""}
           </div>
           ${options.readOnly ? "" : `
@@ -10065,7 +10068,8 @@ function currentFunderReportDraft() {
     graphPreferences: sanitizeTrendVisibilityMap(state.graphTrendVisibility, reportGraphPreferenceKeys(context)),
     includedContent: currentReportIncludedContent(context),
     displaySettings: {
-      compactGraphAnalysis: true
+      compactGraphAnalysis: true,
+      behaviorEntireHistory: document.querySelector("#report-behavior-range").value === "history"
     },
     assessmentDocuments,
     customPhaseLines: graphPhaseLineStoreForClient(),
@@ -10078,6 +10082,7 @@ function applyFunderReportDraft(draft = {}) {
   if (!reportForm) return;
   const rows = Array.isArray(draft.fadePlanRows) ? draft.fadePlanRows : [];
   const serviceRows = Array.isArray(draft.serviceHours) ? draft.serviceHours : [];
+  document.querySelector("#report-behavior-range").value = draft.settings?.displaySettings?.behaviorEntireHistory === true ? "history" : "authorization";
   state.reportExcludedGraphs = new Set(draft.settings?.excludedGraphs || []);
   const graphPreferences = draft.settings?.graphPreferences || {};
   const generatedSectionAutofill = draft.metadata?.generatedSectionAutofill || {};
@@ -13606,17 +13611,39 @@ function drawFunderReportCharts(sessions, { force = false } = {}) {
 function renderReportChartSection(container, sessions, kind, context = null) {
   if (!container || container.dataset.reportChartRendered === "true") return;
   container.dataset.reportChartRendered = "true";
+  const period = [reportForm.elements.startDate.value, reportForm.elements.endDate.value];
+  const behavior = kind.startsWith("behavior-");
+  const history = behavior ? reportSessionRecords(currentSessions(), state.activeClientId).reverse() : [];
+  const entireHistory = behavior && document.querySelector("#report-behavior-range").value === "history";
+  if (behavior) {
+    // Fold a saved overview exclusion into the corresponding individual controls.
+    for (const key of [...state.reportExcludedGraphs]) {
+      let parts;
+      try { parts = JSON.parse(key); } catch { continue; }
+      if (!Array.isArray(parts) || parts[0] !== period[0] || parts[1] !== period[1] || parts[2] !== "overview") continue;
+      if (parts[3] === "behavior") state.reportExcludedGraphs.add(JSON.stringify([...period,...parts.slice(3)]));
+      else if (parts[3] === "combined") {
+        for (const series of behaviorChartSeries(sessions, context?.behaviors)) {
+          if (series.points.some(p => p.measurementType === parts[4])) {
+            state.reportExcludedGraphs.add(JSON.stringify([...period,"behavior",series.meta.behaviorId,parts[4]]));
+          }
+        }
+      }
+      state.reportExcludedGraphs.delete(key);
+    }
+    if (entireHistory) sessions = history;
+  }
   if (kind === "skills") {
     drawSkillChartSet(sessions, container, "report-program-chart", true, context);
   } else if (kind === "behavior-overview") {
-    renderReportBehaviorOverviewChart(container, sessions, context, reportSessionRecords(currentSessions(), state.activeClientId).reverse());
+    renderReportBehaviorOverviewChart(container, sessions, context, history);
   } else if (kind === "behavior-details") {
-    const allBehaviorSeries = behaviorChartSeries(reportSessionRecords(currentSessions(), state.activeClientId).reverse(), context?.behaviors);
+    const allBehaviorSeries = behaviorChartSeries(history, context?.behaviors);
     drawBehaviorChartSet(sessions, container, "report-behavior-chart", {
       range: {
-        startDate: reportForm.elements.startDate.value,
-        endDate: reportForm.elements.endDate.value,
-        label: "Authorization period"
+        startDate: entireHistory ? "" : period[0],
+        endDate: entireHistory ? "" : period[1],
+        label: entireHistory ? "Entire treatment history" : "Authorization period"
       },
       allSeries: allBehaviorSeries,
       context,
@@ -13629,8 +13656,7 @@ function renderReportChartSection(container, sessions, kind, context = null) {
       emptyMessage: "No parent-training observations are available to graph during this reporting period."
     });
   }
-  const period = [reportForm.elements.startDate.value, reportForm.elements.endDate.value];
-  const choices = applyReportGraphInclusion(container, kind, period, state.reportExcludedGraphs, renderReportGraphAnalysisMarkup);
+  const choices = applyReportGraphInclusion(container, kind, period, state.reportExcludedGraphs, renderReportGraphAnalysisMarkup, entireHistory ? "Entire treatment history" : "Authorization period");
   const list = reportForm.querySelector(`[data-graph-choices="${kind}"]`);
   if (list) {
     list.innerHTML = [...choices].map(([key, label]) => `
@@ -13786,7 +13812,7 @@ function renderCharts() {
             {
               reportField: "progressSummary",
               rangeLabel: state.behaviorGraphAnalyzeAllData ? "All data" : range.label,
-              treatmentBeforeRange: anySeriesDataBeforeRange(allBehaviorSeries, range.startDate)
+              startDate: state.behaviorGraphAnalyzeAllData ? "" : range.startDate
             }
           );
         });
@@ -14197,8 +14223,8 @@ function renderGraphAnalysisMarkup(analysis, graphKey, options = {}) {
       <p class="graph-analysis-note">Analysis based on ${escapeHtml(options.rangeLabel || analysis.rangeLabel || "selected date range")}.</p>
       ${analysis.measurementLabel ? `<p class="graph-analysis-note">Measurement: ${escapeHtml(analysis.measurementLabel)}</p>` : ""}
       ${analysis.measurementNotice ? `<p class="graph-analysis-note">${escapeHtml(analysis.measurementNotice)}</p>` : ""}
-      ${!analysis.phaseBoundary ? `<p class="graph-analysis-note">${analysis.graphType === "skill" ? "Only explicit clinical phases classify observations; mastery is an annotation." : "No explicit treatment phase line; observations are not classified as Baseline or Treatment."}</p>` : ""}
-      ${options.treatmentBeforeRange ? '<p class="graph-analysis-note">Treatment phase began before selected range.</p>' : ""}
+      ${!analysis.phaseBoundary ? `<p class="graph-analysis-note">${analysis.graphType === "skill" ? "Only explicit clinical phases classify observations; mastery is an annotation." : "Observations without a documented phase are shown as Unknown."}</p>` : ""}
+      ${analysis.phaseBoundary?.configuredDate && analysis.phaseBoundary.configuredDate < options.startDate ? '<p class="graph-analysis-note">Treatment phase began before selected range.</p>' : ""}
       ${showTrendLine && analysis.trendLineMessage ? `<p class="graph-analysis-note">${escapeHtml(analysis.trendLineMessage)}</p>` : ""}
       ${analysis.analyses.map((entry) => `
         <article class="graph-analysis-series">
@@ -14246,7 +14272,8 @@ function renderReportGraphAnalysisMarkup(analysis, options = {}) {
       ${analysis.measurementLabel ? `<p>Measurement: ${escapeHtml(analysis.measurementLabel)}</p>` : ""}
       ${analysis.measurementNotice ? `<p class="muted">${escapeHtml(analysis.measurementNotice)}</p>` : ""}
       <p class="graph-analysis-note">Analysis based on ${escapeHtml(options.rangeLabel || analysis.rangeLabel || "selected date range")}.</p>
-      ${!analysis.phaseBoundary ? `<p class="graph-analysis-note">${analysis.graphType === "skill" ? "Only explicit clinical phases classify observations; mastery is an annotation." : "No explicit treatment phase line; observations are not classified as Baseline or Treatment."}</p>` : ""}
+      ${!analysis.phaseBoundary ? `<p class="graph-analysis-note">${analysis.graphType === "skill" ? "Only explicit clinical phases classify observations; mastery is an annotation." : "Observations without a documented phase are shown as Unknown."}</p>` : ""}
+      ${analysis.graphType === "behavior" && analysis.phaseBoundary?.configuredDate && analysis.phaseBoundary.configuredDate < options.startDate ? '<p class="graph-analysis-note">Treatment phase began before selected range.</p>' : ""}
       ${analysis.analyses.map((entry) => `
         <p class="report-graph-analysis-line">
           <strong>${escapeHtml(entry.label)}:</strong>
@@ -14497,9 +14524,12 @@ function behaviorChartSeries(sessions, behaviors = clientBehaviors()) {
       .flatMap(entry => behaviorObservationValues(entry, session).map(measurement => ({
         ...measurement,
         ...(!measurement.measurementType && { observationId: entry.observationId || entry.historicalImportRowId || entry.id }),
+        phase: entry.phase,
+        phaseDocumented: entry.phaseDocumented,
         x: session.date,
         provider: graphObservationProvider(session, entry),
-        phase: entry.phase || "intervention",
+        recordedAt: entry.recordedAt,
+        phaseRecordId: entry.phaseRecordId,
         sessionId: session.id,
         behaviorId: behavior.id,
         note: entry.note || session.notes || ""
@@ -14578,17 +14608,14 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
         });
         analysisMount.innerHTML = isReportChart
           ? `
-              ${renderReportGraphAnalysisMarkup(analysis, { rangeLabel: range.label })}
+              ${renderReportGraphAnalysisMarkup(analysis, { rangeLabel: range.label, startDate: range.startDate })}
               ${renderCustomPhaseLineManager(graphKey, chart.series, { readOnly: true, phaseConfig: context ? phaseConfig : null })}
             `
           : `
               ${renderGraphAnalysisMarkup(analysis, graphKey, {
                 reportField: "progressSummary",
                 rangeLabel: state.behaviorGraphAnalyzeAllData ? "All data" : range.label,
-                treatmentBeforeRange: anySeriesDataBeforeRange(
-                  allSeries.filter((series) => series.meta?.behaviorId === chart.behaviorId),
-                  range.startDate
-                )
+                startDate: state.behaviorGraphAnalyzeAllData ? "" : range.startDate
               })}
               ${renderCustomPhaseLineManager(graphKey, chart.series)}
             `;

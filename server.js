@@ -1,5 +1,5 @@
 import { skillObservationValue } from "./public/skill-graph-measurements.js";
-import { graphNumericValue } from "./public/graph-values.js";
+import { graphNumericValue, documentedBehaviorPhase, normalizeBehaviorPhase } from "./public/graph-values.js";
 import { appendParentPhaseDecision, applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
 import { sanitizeClinicalSnapshot } from "./public/report-snapshot.js";
 import { graphPhaseStoreSource, hasMeaningfulFunderReportDraft, reportSessionCounts, validReportDate } from "./public/report-utils.js";
@@ -418,7 +418,8 @@ function validateSession(payload, db) {
       frequency: Number(behavior.frequency || 0),
       duration: behavior.duration?.trim() || "",
       intensity: behavior.intensity || "",
-      phase: behavior.phase === "baseline" ? "baseline" : "intervention"
+      phase: normalizeBehaviorPhase(behavior.phase),
+      ...(documentedBehaviorPhase(behavior) === "intervention" && { phaseDocumented: true })
     }));
 
   behaviors.forEach((behavior) => {
@@ -590,7 +591,8 @@ function applyHistoricalImportRowToSession(session, row, metadata) {
       frequency: Number(row.frequency || row.value || 0),
       duration: "",
       intensity: "",
-      phase: row.phase === "baseline" ? "baseline" : "intervention",
+      phase: row.phase,
+      ...(row.phase && { phaseDocumented: true }),
       historicalImportMeasurementType: metadata.measurementType,
       historicalImportRowId: metadata.rowId,
       historicalImportBatchId: metadata.batchId
@@ -629,7 +631,7 @@ function updateHistoricalImportEntry(existing, row, metadata) {
   if (existing.kind === "behavior") {
     Object.assign(existing.behavior, {
       frequency: Number(row.frequency || row.value || 0),
-      phase: row.phase === "baseline" ? "baseline" : "intervention",
+      ...(row.phase ? { phase: row.phase, phaseDocumented: true } : {}),
       historicalImportMeasurementType: metadata.measurementType,
       historicalImportRowId: metadata.rowId,
       historicalImportBatchId: metadata.batchId
@@ -6744,7 +6746,8 @@ function sanitizeFunderReport(payload) {
       excludedGraphs: stringArray(payload.settings?.excludedGraphs),
       graphPreferences: booleanMap(payload.settings?.graphPreferences),
       displaySettings: {
-        compactGraphAnalysis: payload.settings?.displaySettings?.compactGraphAnalysis !== false
+        compactGraphAnalysis: payload.settings?.displaySettings?.compactGraphAnalysis !== false,
+        behaviorEntireHistory: payload.settings?.displaySettings?.behaviorEntireHistory === true
       }
     },
     assessmentDocuments,

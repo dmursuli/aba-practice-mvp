@@ -420,9 +420,9 @@ test("behavior import auto-assigns the selected graph to every csv row and skips
       },
       duplicateStrategy: "skip",
       rows: [
-        { date: "3/15/2024", value: 18 },
-        { date: "3/16/2024", value: "" },
-        { date: "3/17/2024", value: 2 }
+        { date: "3/15/2024", value: 0 },
+        { date: "3/16/2024", value: "  " },
+        { date: "3/17/2024", value: 2, phase: "Treatment" }
       ]
     }
   });
@@ -436,6 +436,10 @@ test("behavior import auto-assigns the selected graph to every csv row and skips
   const importedSessions = dataResult.json.sessions.filter((session) => session.source === "historical_import");
   assert.equal(importedSessions.length, 2);
   assert.ok(importedSessions.every((session) => session.behaviors[0]?.behaviorId === "behavior-1"));
+  const observations = importedSessions.sort((a, b) => a.date.localeCompare(b.date)).map(s => s.behaviors[0]);
+  assert.deepEqual(observations.map(b => [b.frequency, b.phase, b.phaseDocumented]), [
+    [0, null, undefined], [2, "intervention", true]
+  ]);
 });
 
 test("duplicate strategy cancel blocks duplicate imports without importing any rows", async () => {

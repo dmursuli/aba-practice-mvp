@@ -284,6 +284,7 @@ export function summarizeSkillAcquisitionReport({
 } = {}) {
   const goalMap = new Map();
   const goalChangeMap = new Map();
+  const periodTargets = new Map();
   const targetStatusMap = {
     mastered: new Map(),
     paused: new Map(),
@@ -324,6 +325,12 @@ export function summarizeSkillAcquisitionReport({
         status: targetStatus,
         masteredDate
       };
+      const periodDate = targetStatus === "mastered" ? masteredDate : explicitMasteryDate({
+        masteredDate: target.masteredDate, masteryDate: target.masteryDate, masteredAt: target.masteredAt
+      });
+      if (isDateInRange(periodDate, startDate, endDate)) {
+        periodTargets.set(skillAcquisitionTargetIdentity(targetEntry), {...targetEntry, masteredDate: periodDate});
+      }
       targetStatusMap[targetStatus]?.set(skillAcquisitionTargetIdentity(targetEntry), targetEntry);
     });
   });
@@ -349,10 +356,17 @@ export function summarizeSkillAcquisitionReport({
       goalChangeMap.set(skillAcquisitionGoalIdentity(entry), entry);
     });
 
+  for (const change of planChangeLog || []) {
+    if (change?.type !== "target-status-changed" || change.toStatus !== "mastered" ||
+        !change.programId || !change.targetId || !isDateInRange(change.date, startDate, endDate)) continue;
+    const key = skillAcquisitionTargetIdentity(change);
+    const target = targetStatusMap.mastered.get(key) || targetStatusMap.active.get(key) || targetStatusMap.paused.get(key);
+    if (!periodTargets.has(key)) periodTargets.set(key, { domain: "General", programName: "", targetName: "", ...(target || change), masteredDate: normalizeDateOnly(change.date) });
+  }
+
   const masteredTargets = [...targetStatusMap.mastered.values()]
     .sort((a, b) => a.domain.localeCompare(b.domain) || a.programName.localeCompare(b.programName) || a.targetName.localeCompare(b.targetName));
-  const masteredTargetsDuringPeriod = masteredTargets
-    .filter((target) => isDateInRange(target.masteredDate, startDate, endDate))
+  const masteredTargetsDuringPeriod = [...periodTargets.values()]
     .sort((a, b) => (a.masteredDate || "").localeCompare(b.masteredDate || "") || a.domain.localeCompare(b.domain) || a.programName.localeCompare(b.programName) || a.targetName.localeCompare(b.targetName));
 
   goalMap.forEach((goal, key) => {
@@ -377,6 +391,7 @@ export function summarizeSkillAcquisitionReport({
 
   return {
     masteredGoalsDuringPeriod,
+    undatedMasteredGoals: [...goalMap.values()].filter(goal => goal.status === "mastered" && !goal.masteredDate).length,
     masteredTargetsDuringPeriod,
     masteredTargets,
     onHoldTargets,
@@ -400,7 +415,7 @@ export function summarizeSkillAcquisitionReport({
       masteredTargets: masteredTargetsDuringPeriod.length,
       onHoldTargets: onHoldTargets.length,
       activeTargets: activeTargets.length,
-      totalTargets: masteredTargetsDuringPeriod.length + onHoldTargets.length + activeTargets.length
+      totalTargets: new Set([...periodTargets.keys(), ...targetStatusMap.paused.keys(), ...targetStatusMap.active.keys()]).size
     }
   };
 }
@@ -491,7 +506,7 @@ function buildSkillDomainBreakdown({
         activeTargets: activeTargetCount,
         masteredTargets: masteredTargetCount,
         onHoldTargets: onHoldTargetCount,
-        percentTargetsMastered: toRoundedPercent(masteredTargetCount, activeTargetCount + masteredTargetCount + onHoldTargetCount)
+        percentTargetsMastered: toRoundedPercent(masteredTargetCount, new Set([...entry.activeTargetIds,...entry.masteredTargetIds,...entry.onHoldTargetIds]).size)
       };
     })
     .sort((a, b) => a.domain.localeCompare(b.domain));
@@ -534,11 +549,16 @@ export function buildEditableSkillAcquisitionSummary(model = {}) {
   const lines = [
     "Status Summary:",
     `- Goals mastered during authorization period: ${totals.masteredGoals || 0}`,
-    `- Mastered skill acquisition targets: ${totals.masteredTargets || 0}`,
+    `- Mastered skill acquisition targets: ${totals.masteredTargets || 0} during authorization period`,
     `- Active skill acquisition targets: ${totals.activeTargets || 0}`,
     `- Skill acquisition targets on hold: ${totals.onHoldTargets || 0}`,
     `- Total skill acquisition targets reviewed: ${totals.totalTargets || 0}`
   ];
+
+  const undatedTargets = (model.masteredTargets || []).filter(target => !target.masteredDate).length;
+  if (undatedTargets || model.undatedMasteredGoals) {
+    lines.push(`Mastery date unavailable for ${model.undatedMasteredGoals || 0} goal(s) and ${undatedTargets} target(s). These decisions cannot be attributed to this authorization period.`);
+  }
 
   if (domainBreakdown.length) {
     lines.push(

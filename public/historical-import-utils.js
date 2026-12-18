@@ -1,4 +1,4 @@
-import { graphNumericValue } from "./graph-values.js";
+import { graphNumericValue, normalizeBehaviorPhase } from "./graph-values.js";
 function cleanText(value = "") {
   return String(value || "").trim();
 }
@@ -417,7 +417,7 @@ function buildCommitShape(dataType, resolved, row, value, denominator) {
       dataType,
       date: cleanText(row.date),
       setting: cleanText(row.setting) || "Historical import",
-      phase: normalizedPhase(row.phase),
+      phase: normalizeBehaviorPhase(row.phase),
       measurementType: cleanText(row.measurementType || "frequency"),
       value: Number(value),
       notes: cleanText(row.notes),
@@ -490,7 +490,7 @@ export function validateHistoricalImportRows({
           ? "Caregiver-training historical imports currently support fidelity values."
           : "Skill historical imports currently support percentage / independence values.");
     }
-    const numericValue = normalizedType === "skill" ? graphNumericValue(row.value) : parseNumber(row.value);
+    const numericValue = normalizedType === "skill" || normalizedType === "behavior" ? graphNumericValue(row.value) : parseNumber(row.value);
     if (numericValue === null) errors.push("Missing value.");
     const denominator = normalizedType === "skill" ? graphNumericValue(row.denominator) : parseNumber(row.denominator);
     if (normalizedType === "skill" && cleanText(row.denominator) && !Number.isSafeInteger(denominator)) {

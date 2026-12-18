@@ -65,11 +65,23 @@ test("draft graph choices round-trip by period through preview, export and reloa
   for (const c of [frequency,duration,skill,parent]) assert.equal(await c.isChecked(),true);
   const keptImage = await page.locator("#report-behavior-charts canvas").first().evaluate(c=>c.toDataURL());
   const removedImage = await page.locator("#report-behavior-charts canvas").last().evaluate(c=>c.toDataURL());
-  const overviewFrequency = choice("behavior-overview","Tantrum — Frequency");
-  await overviewFrequency.uncheck();
-  assert.deepEqual(await visibleUnits("#report-behavior-overview"),["Duration (unit unspecified)"]);
-  assert.deepEqual(await visibleUnits("#report-behavior-charts"),["Frequency","Duration (unit unspecified)"]);
-  await overviewFrequency.check();
+  assert.equal(await picker.locator('[data-graph-choices="behavior-overview"]').count(),0);
+  const range=page.locator("#report-behavior-range");
+  assert.equal(await range.inputValue(),"authorization");
+  const stats=await page.locator(".report-stat-grid").innerText();
+  await range.selectOption("history");
+  await choice("behavior-details","Leaving seat — Frequency").waitFor();
+  assert.equal(await page.locator(".report-stat-grid").innerText(),stats);
+  assert.equal(await page.locator('#funder-report-form input[name="startDate"]').inputValue(),rangeA);
+  await save();
+  await page.reload();
+  await openPicker();
+  assert.equal(await range.inputValue(),"history");
+  for(const zone of ["#report-behavior-charts","#report-behavior-overview"]) {
+    const dates=await page.locator(zone+" canvas").evaluateAll(nodes=>nodes.flatMap(c=>c.__clinicalGraphRenderState.series.flatMap(s=>s.points.map(p=>p.x))));
+    assert.ok(dates.includes(day(10)));
+  }
+  await range.selectOption("authorization");
   await duration.uncheck();
   await skill.uncheck();
   await parent.uncheck();
@@ -131,7 +143,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
   // A homogeneous overview can contain more than one behavior on one axis.
   await changeStart(day(12));
   await page.locator('#funder-report-form input[name="endDate"]').fill(day(9));
-  await choice("behavior-overview","Behavior observations — Frequency").waitFor();
+  await choice("behavior-details","Leaving seat — Frequency").waitFor();
   await frequency.uncheck();
   const overview = page.locator("#report-behavior-overview canvas");
   assert.deepEqual(await overview.evaluate(c=>c.__clinicalGraphRenderState.series.map(s=>s.name)),["Leaving seat"]);

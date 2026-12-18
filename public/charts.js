@@ -1,4 +1,4 @@
-import { graphNumericValue } from "./graph-values.js";
+import { graphNumericValue, documentedBehaviorPhase } from "./graph-values.js";
 
 const palette = [
   "#167c80", "#d1495b", "#edae49", "#4b7bec", "#6a994e", "#9d4edd",
@@ -90,13 +90,22 @@ export function drawLineChart(canvas, series, options = {}) {
   ctx.font = "12px system-ui, sans-serif";
   const markerLabels = buildMarkerLabels(phaseMarkers, text => ctx.measureText?.(text).width ?? text.length * 7);
 
+  const boundaryLabels = [];
+  if (Number.isFinite(phaseLineX)) {
+    const treatmentLabel = phaseBoundary.label || "Treatment";
+    const conflictingPhases = options.graphType === "behavior" && allPoints.some(point =>
+      point.effectiveProgramPhase !== (layout.pointX(point) < phaseLineX ? "baseline" : "intervention"));
+    if (conflictingPhases) {
+      // Label the saved change itself when observations contradict a region heading.
+      boundaryLabels.push({ text: treatmentLabel, anchorX: phaseLineX, color: "#1f2933" });
+    } else {
+      boundaryLabels.push({ text: "Baseline", anchorX: margin.left + (phaseLineX - margin.left) / 2, color: "#1f2933" });
+      boundaryLabels.push({ text: treatmentLabel, anchorX: phaseLineX + (margin.left + plotWidth - phaseLineX) / 2, color: "#1f2933" });
+    }
+  }
   let phaseLabels = [];
   if (responsive) {
-    const labels = [];
-    if (Number.isFinite(phaseLineX)) {
-      labels.push({ text: "Baseline", anchorX: margin.left + (phaseLineX - margin.left) / 2, color: "#1f2933" });
-      labels.push({ text: phaseBoundary.label || "Treatment", anchorX: phaseLineX + (margin.left + plotWidth - phaseLineX) / 2, color: "#1f2933" });
-    }
+    const labels = [...boundaryLabels];
     const originalLabels = [];
     const reservedBoundary = layout.labelSpaceBoundary;
     if (reservedBoundary) {
@@ -242,7 +251,7 @@ export function drawLineChart(canvas, series, options = {}) {
 
   // Exclusion bands affect strokes only. Markers overlay those gaps; unchanged
   // datapoints are drawn last and remain authoritative even near a marker.
-  drawPhaseLine(ctx, margin, plotWidth, plotHeight, phaseBoundary, !responsive);
+  drawPhaseLine(ctx, margin, plotHeight, phaseBoundary, responsive ? [] : boundaryLabels);
   drawPhaseMarkers(ctx, margin, plotHeight, phaseMarkers, !responsive, markerLabels);
   datapointsToDraw.forEach(({point,color}) => {
     ctx.fillStyle = color;ctx.beginPath();ctx.arc(point.x,point.y,4,0,Math.PI*2);ctx.fill();
@@ -340,7 +349,7 @@ export function programPhaseAt(records = [], point = {}) {
 export function deriveProgramPhases(series, options = {}) {
   const records = [...(options.phaseMarkers || []), ...(options.treatmentPhaseLine ? [{...options.treatmentPhaseLine,phaseType:"treatment"}] : [])];
   return series.map(item => ({...item, points: (item.points || []).map(point => ({
-    ...point, effectiveProgramPhase: programPhaseAt(records, point)
+    ...point, effectiveProgramPhase: (options.graphType === "behavior" ? documentedBehaviorPhase(point) : null) ?? programPhaseAt(records, point)
   }))}));
 }
 
@@ -539,7 +548,8 @@ function analyzeSingleSeries(series, options) {
   const treatmentAverage = treatmentValues.length ? mean(treatmentValues) : null;
   const baselineCurrent = baselineValues.length ? baselineValues[baselineValues.length - 1] : null;
   const treatmentCurrent = treatmentValues.length ? treatmentValues[treatmentValues.length - 1] : null;
-  const phaseUnclassified = normalized.length > 0 && !treatmentValues.length && !options.hasExplicitPhase;
+  const phaseUnclassified = normalized.length > 0 && !treatmentValues.length && !options.hasExplicitPhase
+    && (graphType !== "behavior" || !baselineValues.length);
   const classificationMessage = phaseUnclassified ? "Treatment phase not established for historical data." : "";
   const treatmentPending = !options.hasTreatmentPhase && !treatmentValues.length;
   const trend = classifyTrend(treatmentValues, graphType);
@@ -607,7 +617,7 @@ function analyzeSingleSeries(series, options) {
     baselineLevel: roundMetric(baselineAverage),
     treatmentAverage: roundMetric(treatmentAverage),
     treatmentLevel: roundMetric(treatmentAverage),
-    currentLevel: roundMetric(treatmentValues.length < 3 ? treatmentCurrent : normalized.at(-1)?.y),
+    currentLevel: roundMetric(graphType === "behavior" || treatmentValues.length < 3 ? treatmentCurrent : normalized.at(-1)?.y),
     treatmentObservationCount: treatmentValues.length,
     phaseUnclassified,
     classificationMessage,
@@ -755,7 +765,7 @@ function drawAxes(ctx, margin, plotWidth, plotHeight, width, height, yTop, optio
   }
 }
 
-function drawPhaseLine(ctx, margin, plotWidth, plotHeight, phaseBoundary, showLabels = true) {
+function drawPhaseLine(ctx, margin, plotHeight, phaseBoundary, labels) {
   if (!phaseBoundary) return null;
 
   const lineX = phaseBoundary.renderX;
@@ -774,10 +784,7 @@ function drawPhaseLine(ctx, margin, plotWidth, plotHeight, phaseBoundary, showLa
   ctx.fillStyle = "#1f2933";
   ctx.font = "12px system-ui, sans-serif";
   ctx.textAlign = "center";
-  const plotLeft = margin.left;
-  const plotRight = margin.left + plotWidth;
-  if (showLabels) ctx.fillText("Baseline", plotLeft + (lineX - plotLeft) / 2, margin.top - 14);
-  if (showLabels) ctx.fillText(phaseBoundary.label || "Treatment", lineX + (plotRight - lineX) / 2, margin.top - 14);
+  for (const label of labels) ctx.fillText(label.text, label.anchorX, margin.top - 14);
   ctx.restore();
 
   return lineX;
@@ -1473,7 +1480,7 @@ function bindCanvasInspection(canvas, points, markers, options) {
       } else {
         row.textContent = [formatGraphDate(entry.date), entry.label,
           `${entry.value}${options.yLabel ? ` ${options.yLabel}` : ""}`,
-          entry.phase ? `Phase: ${entry.phase === "baseline" ? "Baseline" : entry.phase === "intervention" ? "Treatment" : entry.phase.charAt(0).toUpperCase() + entry.phase.slice(1)}` : "",
+          entry.phase ? `Phase: ${entry.phase === "baseline" ? "Baseline" : entry.phase === "intervention" ? "Treatment" : entry.phase.charAt(0).toUpperCase() + entry.phase.slice(1)}` : options.graphType === "behavior" ? "Phase: Unknown" : "",
           entry.source?.provider ? `Provider: ${entry.source.provider}` : "",
           entry.source?.note].filter(Boolean).join(" — ");
       }

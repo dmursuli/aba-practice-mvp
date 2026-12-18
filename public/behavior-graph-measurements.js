@@ -17,6 +17,14 @@ function normalizeBehaviorMeasurement(value) {
   return Object.hasOwn(labels, label) ? label : null;
 }
 
+function behaviorPhaseOptions(options) {
+  const boundary = options.treatmentPhaseLine;
+  if ([boundary?.source, boundary?.sourceType].some(source => ["auto", "autoTreatment"].includes(source))) {
+    return { ...options, treatmentPhaseLine: null };
+  }
+  return options;
+}
+
 export function behaviorGraphMeasurement(entry, session = {}) {
   const declarations = [entry.historicalImportMeasurementType, entry.measurementType, entry.dataCollectionType]
     .filter(value => value != null && String(value).trim());
@@ -76,6 +84,7 @@ function behaviorAxisSettings(type) {
 }
 
 export function drawBehaviorMeasurementChart(canvas, series, options = {}) {
+  options = behaviorPhaseOptions(options);
   const gate = behaviorMeasurementGate(series);
   if (!canvas) return gate;
   canvas.parentElement.querySelectorAll(":scope > [data-behavior-measurement-panel]").forEach(node => node.remove());
@@ -129,7 +138,7 @@ export function drawBehaviorMeasurementChart(canvas, series, options = {}) {
 export function buildBehaviorMeasurementAnalysis(series, options = {}) {
   const gate = behaviorMeasurementGate(series);
   if (gate.blocked) return { analyses: [], measurementNotice: gate.notice };
-  const analysis = buildGraphAnalysis(gate.series, { ...options, graphType: "behavior" });
+  const analysis = buildGraphAnalysis(gate.series, { ...behaviorPhaseOptions(options), graphType: "behavior" });
   // Preserve calculations; remove count-specific wording for other units.
   if (gate.type && gate.type !== 'frequency') {
     analysis.analyses = analysis.analyses.map(entry => ({ ...entry,
