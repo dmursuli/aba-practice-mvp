@@ -13,7 +13,7 @@ function fixture(status='active',confirm=true) {
   const saves=[], confirmations=[], rows=[];
   const retired={open:false};
   const context=vm.createContext({structuredClone,graphNumericValue,graphObservationProvider,behaviorObservationValues,
-    escapeHtml:String,planMessage:{textContent:''},planReview:{querySelector:()=>retired},
+    canEditClinical:()=>true,escapeHtml:String,planMessage:{textContent:''},planReview:{querySelector:()=>retired},
     window:{prompt:()=> ' LEAVING SEAT ',confirm:message=>{confirmations.push(message);return confirm;}},
     currentPlanDraft:()=>({programs:[],behaviors:structuredClone(catalog)}),
     clientBehaviors:()=>catalog,behaviorEntriesForSession:s=>s.behaviors,

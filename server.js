@@ -1,6 +1,6 @@
 import { skillObservationValue } from "./public/skill-graph-measurements.js";
 import { graphNumericValue, documentedBehaviorPhase, normalizeBehaviorPhase } from "./public/graph-values.js";
-import { appendParentPhaseDecision, applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
+import { appendBehaviorPhaseDecision, appendParentPhaseDecision, applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
 import { sanitizeClinicalSnapshot } from "./public/report-snapshot.js";
 import { graphPhaseStoreSource, hasMeaningfulFunderReportDraft, reportSessionCounts, validReportDate } from "./public/report-utils.js";
 import { createServer } from "node:http";
@@ -179,7 +179,7 @@ async function replaceDb(db) {
   await writeJsonStateAtomically(dbPath, db);
 }
 
-// Legacy endpoints save whole documents. They do not own clinician-managed parent
+// Legacy endpoints save whole documents. They do not own clinician-managed behavior or parent
 // phases. Retain those graphs and their audit events under the same lock as phase POSTs.
 async function writeDb(db, deletedClientId = "") {
   await mutateSchedulingDb(current => {
@@ -207,7 +207,7 @@ async function writeDb(db, deletedClientId = "") {
     for (const live of current.clients || []) {
       if (live.id === deletedClientId) continue;
       const managed = Object.entries(live.profile?.graphPhaseLines || {}).filter(([key, lines]) =>
-        key.startsWith("parent:") && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
+        (key.startsWith("parent:") || key.startsWith("behavior:")) && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
       if (!managed.length) continue;
       const client = clients.get(live.id);
       if (!client) throw Object.assign(new Error("Client history changed. Reload before saving."), { status: 409 });
@@ -216,7 +216,7 @@ async function writeDb(db, deletedClientId = "") {
       } };
     }
     const auditIds = new Set((db.auditLog || []).map(entry => entry.id));
-    const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || refresh.has(entry.clientId))
+    const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || entry.action === "behavior-phase-changed" || refresh.has(entry.clientId))
       && entry.clientId !== deletedClientId && !auditIds.has(entry.id));
     if (concurrent.length) db.auditLog = [...concurrent, ...(db.auditLog || [])]
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 5000);
@@ -2869,9 +2869,9 @@ export function createAppServer() {
             client.profile = { ...client.profile, funderReport: sanitizeFunderReport(payload.funderReport) };
           } else {
             // A form may still hold the profile from before a BCBA saved a phase.
-            // Retain authoritative Parent Training histories, including their annotations.
+            // Retain authoritative clinical histories, including their annotations.
             const phaseStore = graphPhaseStoreSource(client.profile);
-            const managed = Object.entries(phaseStore).filter(([key, lines]) => key.startsWith("parent:")
+            const managed = Object.entries(phaseStore).filter(([key, lines]) => (key.startsWith("parent:") || key.startsWith("behavior:"))
               && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
             updateClientRecord(client, payload, actor);
             if (managed.length) {
@@ -3097,6 +3097,15 @@ export function createAppServer() {
             throw Object.assign(new Error("You cannot access this client."), { status: 403 });
           }
           if (req.method === "POST") {
+            if (key?.startsWith("behavior:")) {
+              const record = appendBehaviorPhaseDecision(client, current.sessions, payload, actor);
+              client.updatedAt = record.decidedAt;
+              logAudit(current, req, actor, "behavior-phase-changed", {
+                clientId: client.id, details: { graphKey: key, action: payload.action, date: record.date,
+                  phaseId: record.id, baselineBefore: record.baselineBefore }
+              });
+              return current;
+            }
             appendParentPhaseDecision(client, current.sessions, payload, actor);
             client.updatedAt = new Date().toISOString();
             logAudit(current, req, actor, "parent-training-phase-changed", {
@@ -3113,7 +3122,7 @@ export function createAppServer() {
             if (incoming[key]) next[key] = incoming[key];
             else delete next[key];
           }
-          validateManagedPhaseEdit(client, next);
+          validateManagedPhaseEdit(client, next, key);
           client.profile = { ...client.profile, graphPhaseLines: next };
           client.updatedAt = new Date().toISOString();
           logAudit(current, req, actor, "graph-phase-lines-updated", {

@@ -45,6 +45,7 @@ test('legacy frequency spelling and observation-level evidence preserve zeros wi
 test('homogeneous types preserve numeric values, scaling, phases and averaging formulas',()=>{
   for(const [type,label] of Object.entries(labels)) {
     const data=series([type,type,type],[0,20,40]);
+    data[0].points[0].phase="baseline";
     const before=structuredClone(data);
     const gate=behaviorMeasurementGate(data);
     assert.equal(gate.blocked,false);
@@ -74,6 +75,7 @@ test('mixed single behaviors and overview axes are withheld from curves, smoothi
 
 test('ambiguous records never enter numeric interpretation; missing values and explicit zeros keep existing semantics',()=>{
   const data=series(['frequency',null,'frequency','frequency','frequency'],[0,999,null,'0',Infinity]);
+  data[0].points[0].phase="baseline";
   const gate=behaviorMeasurementGate(data);
   assert.equal(gate.blocked,false);
   assert.equal(gate.ambiguousCount,1);
@@ -209,7 +211,7 @@ test('out-of-order imported rows and same-session repeats retain dates, phase an
   data[0].behaviors.push({behaviorId:'b',measurementType:'rate',frequency:0});
   data[1].behaviors.push({behaviorId:'b',count:7});
   for(const render of ['render','renderSnapshot']){
-    const april2Phase=render==='render'?'intervention':'baseline';
+    const april2Phase=render==='render'?'intervention':null;
     const expected=[['Frequency',[[0,'baseline'],[20,april2Phase],[7,april2Phase],[40,'intervention']]],
       ['Rate (denominator unspecified)',[[0,'intervention']]]];
     await page.evaluate(([render,data])=>window[render](data),[render,data]);

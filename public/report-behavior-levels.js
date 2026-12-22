@@ -1,7 +1,6 @@
 import { behaviorObservationValues } from "./behavior-graph-measurements.js";
-import { documentedBehaviorPhase } from "./graph-values.js";
-import { programPhaseAt } from "./charts.js";
-import { validReportDate } from "./report-utils.js";
+import { behaviorPhaseAt, behaviorPhaseRecords } from "./charts.js";
+import { reportSessionRecords, validReportDate } from "./report-utils.js";
 
 function shiftDays(date, days) {
   const result = new Date(date);
@@ -40,19 +39,17 @@ function excluded(record) {
       /^(cancelled|canceled|unrecorded|not recorded|missing)$/i.test(String(value || "").trim()));
 }
 
-function phaseRecords(config, end) {
-  const records = [...(config.phaseMarkers || [])];
-  if (config.treatmentPhaseLine) records.push({ ...config.treatmentPhaseLine, phaseType: "treatment" });
-  return records.filter(record => record.date <= end &&
-    ![record.source, record.sourceType].some(source => ["auto", "autoTreatment"].includes(source)));
-}
-
-function observationPhase(entry, date, records) {
-  const documented = documentedBehaviorPhase(entry);
-  if (documented) return documented;
-  // A later treatment line alone is not explicit evidence of baseline.
-  const applicable = records.filter(r => r.date <= date || r.baselineBefore === true);
-  return programPhaseAt(applicable, { x: date, recordedAt: entry.recordedAt, phaseRecordId: entry.phaseRecordId });
+// Only the phase editor and its server-side validation need the list of visit dates.
+export function behaviorDecisionDates(sessions, clientId, behaviorId) {
+  const dates = new Set();
+  for (const session of reportSessionRecords(sessions, clientId)) {
+    if (excluded(session)) continue;
+    if (session.behaviors?.some(entry => entry.behaviorId === behaviorId && !excluded(entry)
+      && behaviorObservationValues(entry, session).some(v => v.measurementType && v.y != null && v.y >= 0))) {
+      dates.add(session.date);
+    }
+  }
+  return [...dates].sort();
 }
 
 function addObservation(group, entry, value) {
@@ -87,7 +84,7 @@ export function behaviorLevels(history, end, configs) {
   if (!windows) return results;
   const phases = new Map();
   for (const [id, config] of configs) {
-    phases.set(id, phaseRecords(config, end));
+    phases.set(id, behaviorPhaseRecords(config, end));
     results.set(id, windows.map(row => ({ ...row, total: 0, count: 0 })));
   }
   for (const session of history) {
@@ -98,7 +95,8 @@ export function behaviorLevels(history, end, configs) {
       if (!phases.has(id) || excluded(entry)) continue;
       const value = behaviorObservationValues(entry, session).find(v => v.measurementType === "frequency")?.y;
       if (value == null || value < 0) continue;
-      const phase = observationPhase(entry, session.date, phases.get(id));
+      const phase = behaviorPhaseAt(phases.get(id), { x: session.date, phase: entry.phase, phaseDocumented: entry.phaseDocumented,
+        recordedAt: entry.recordedAt, phaseRecordId: entry.phaseRecordId });
       // Date windows require a valid observation, not a documented treatment phase.
       // Unknown phases stay unclassified and never contribute to baseline.
       if (phase !== "baseline" && session.date < windows[1].start) continue;

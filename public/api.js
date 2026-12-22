@@ -617,7 +617,7 @@ export async function recordProgramClinicalAction(clientId, programId, payload) 
   }));
 }
 
-export async function recordParentPhaseDecision(clientId, payload) {
+export async function recordGraphPhaseDecision(clientId, payload) {
   return parseResponse(await fetch(`/api/clients/${encodeURIComponent(clientId)}/graph-phase-lines`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
   }));

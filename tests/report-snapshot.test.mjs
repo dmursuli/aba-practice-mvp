@@ -86,7 +86,7 @@ test('reopening restores narrative and produces stable preview after live client
   const client={id:'client',name:'Original live name',profile:{funderReport:draft}};
   const elements=['startDate','endDate','background','medicalConcerns','progressSummary','skillAcquisitionSummary','parentTrainingSummary'].map(name=>({name,value:'',dataset:{}}));
   let liveDefault='Original live default';
-  const ctx=vm.createContext({completedSessionDisclosure,currentClient:()=>client,reportForm:{elements},
+  const ctx=vm.createContext({completedSessionDisclosure,currentClient:()=>client,reportForm:{elements},document:{querySelector:()=>({})},
     FormData:class {constructor(form){this.form=form;}get(name){return this.form.elements.find(f=>f.name===name)?.value||'';}},
     reportSnapshotDisclosure,hasMeaningfulFunderReportDraft,escapeHtml:String,formatDate:String,reportParagraph:String,
     currentReportSessionCounts:()=>({reviewed:0,completed:0}),filteredReportSessions:()=>[],reportTargetCount:()=>0,

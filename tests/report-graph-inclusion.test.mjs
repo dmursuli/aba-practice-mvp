@@ -73,7 +73,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
   const authorizationLevels = await levels.innerText();
   // The only documented treatment observation predates the displayed range.
   assert.deepEqual(await levels.locator("tbody td:last-child").allTextContents(),
-    ["0.0", "Insufficient data", "0.0", "0.0"]);
+    ["0.0", "Insufficient data", "0.5", "0.5"]);
   await range.selectOption("history");
   assert.equal(await levels.innerText(), authorizationLevels);
   await choice("behavior-details","Leaving seat — Frequency").waitFor();

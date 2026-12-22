@@ -346,10 +346,37 @@ export function programPhaseAt(records = [], point = {}) {
   return null;
 }
 
+// A dated treatment line alone never classifies earlier behavior observations.
+export function behaviorPhaseRecords(config = {}, end = "9999-12-31") {
+  const records = [...(config.phaseMarkers || [])];
+  if (config.treatmentPhaseLine) records.push({ ...config.treatmentPhaseLine, phaseType: "treatment" });
+  return records.filter(record => record.date && record.date <= end && clinicalPhaseOf(record)
+    && ![record.source, record.sourceType].some(source => ["auto", "autoTreatment"].includes(source)));
+}
+
+export function behaviorPhaseAt(records, point) {
+  const documented = documentedBehaviorPhase(point);
+  if (documented || !records.length) return documented;
+  const applicable = records.filter(record => record.date <= point.x || record.id && record.id === point.phaseRecordId);
+  const phase = programPhaseAt(applicable, point);
+  if (phase) return phase;
+  return records.some(record => record.date > point.x && record.historicalDecision === true
+    && record.baselineBefore === true && clinicalPhaseOf(record) === "intervention") ? "baseline" : null;
+}
+
 export function deriveProgramPhases(series, options = {}) {
+  if (options.graphType === "behavior") {
+    const shared = behaviorPhaseRecords(options, options.behaviorPhaseEnd);
+    return series.map(item => {
+      const records = options.behaviorPhases?.get(item.meta?.behaviorId) ?? shared;
+      return { ...item, points: (item.points || []).map(point => ({
+        ...point, effectiveProgramPhase: behaviorPhaseAt(records, point)
+      })) };
+    });
+  }
   const records = [...(options.phaseMarkers || []), ...(options.treatmentPhaseLine ? [{...options.treatmentPhaseLine,phaseType:"treatment"}] : [])];
   return series.map(item => ({...item, points: (item.points || []).map(point => ({
-    ...point, effectiveProgramPhase: (options.graphType === "behavior" ? documentedBehaviorPhase(point) : null) ?? programPhaseAt(records, point)
+    ...point, effectiveProgramPhase: programPhaseAt(records, point)
   }))}));
 }
 

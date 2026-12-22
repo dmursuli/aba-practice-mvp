@@ -137,7 +137,7 @@ test("funder preview and exports retain separate clinical series and omit pooled
   assert.deepEqual(await summaries.first().locator("tbody td:last-child").allTextContents(),
     ["0.0", "Insufficient data", "1.0", "1.0"]);
   assert.deepEqual(await summaries.nth(1).locator("tbody td:last-child").allTextContents(),
-    ["Insufficient data", "Insufficient data", "5.0", "5.0"]);
+    ["Insufficient data", "Insufficient data", "4.5", "4.5"]);
   assert.deepEqual(await summaries.nth(2).locator("tbody td:last-child").allTextContents(),
     ["8.0", "Insufficient data", "9.0", "9.0"]);
   assert.match(previewLevels[0], /Tantrum averaged 1.0 instances per session/);

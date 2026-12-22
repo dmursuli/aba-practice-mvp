@@ -1,10 +1,10 @@
-import { behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
+import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
 import { buildParentTrainingChartModels, firstParentObservations } from "./parent-training-graphs.js";
 import { authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
 import { sanitizeClinicalSnapshot, snapshotPhaseConfig, reportSnapshotDisclosure } from "./report-snapshot.js";
-import { recordParentPhaseDecision, recordProgramClinicalAction, discardSessionDraft, assignClientProvider, cancelAppointment, completeSessionDraft, createAppointment, createProviderAvailability, createProviderZones, createRecurringSeries, createAuditEvent, createClient, createClientServiceLocation, createRbtFidelityObservation, createSession, createSessionDraft, createUser, deactivateClientServiceLocation, deactivateProviderAvailability, deactivateProviderZones, deleteClient, deleteClientDocument, deleteSession, deleteSessionBehaviorData, deleteSessionParentGoalData, deleteSessionTargetData, findSchedulingProviderMatches, getAppointment, getAppointmentOptions, getAppointments, getAuditLog, getClientAssignments, getClientSessions, getClientTargetReviews, getCurrentUser, getData, getHistoricalImportBatches, getHistoricalImportDuplicateMetadata, getPracticeBackup, getProviderAvailability, getProviderAvailabilityProfiles, getProviderZoneProfiles, getProviderZones, getRbtFidelityHistory, getRecoverableDrafts, getSchedulingCapacity, getSessionDraft, getUsers, getVisibleSessions, importHistoricalData, listSessionDrafts, login, logout, preserveDrafts, removeClientProvider, resendSignInCode, restorePracticeBackup, rollbackHistoricalImport, setPrimaryClientServiceLocation, setupVerificationEmail, touchSession, updateAppointment, updateProviderAvailability, updateProviderZones, updateRecurringEntireSeriesFuture, updateRecurringThisAndFuture, updateClientGraphPhaseLines, updateClientPlan, updateClientProfile, updateClientServiceLocation, updateClientWorkflow, updateNote, updateSessionDraft, updateUser, uploadClientDocument, verifySignInCode } from "./api.js";
-import { clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
+import { recordGraphPhaseDecision, recordProgramClinicalAction, discardSessionDraft, assignClientProvider, cancelAppointment, completeSessionDraft, createAppointment, createProviderAvailability, createProviderZones, createRecurringSeries, createAuditEvent, createClient, createClientServiceLocation, createRbtFidelityObservation, createSession, createSessionDraft, createUser, deactivateClientServiceLocation, deactivateProviderAvailability, deactivateProviderZones, deleteClient, deleteClientDocument, deleteSession, deleteSessionBehaviorData, deleteSessionParentGoalData, deleteSessionTargetData, findSchedulingProviderMatches, getAppointment, getAppointmentOptions, getAppointments, getAuditLog, getClientAssignments, getClientSessions, getClientTargetReviews, getCurrentUser, getData, getHistoricalImportBatches, getHistoricalImportDuplicateMetadata, getPracticeBackup, getProviderAvailability, getProviderAvailabilityProfiles, getProviderZoneProfiles, getProviderZones, getRbtFidelityHistory, getRecoverableDrafts, getSchedulingCapacity, getSessionDraft, getUsers, getVisibleSessions, importHistoricalData, listSessionDrafts, login, logout, preserveDrafts, removeClientProvider, resendSignInCode, restorePracticeBackup, rollbackHistoricalImport, setPrimaryClientServiceLocation, setupVerificationEmail, touchSession, updateAppointment, updateProviderAvailability, updateProviderZones, updateRecurringEntireSeriesFuture, updateRecurringThisAndFuture, updateClientGraphPhaseLines, updateClientPlan, updateClientProfile, updateClientServiceLocation, updateClientWorkflow, updateNote, updateSessionDraft, updateUser, uploadClientDocument, verifySignInCode } from "./api.js";
+import { behaviorPhaseAt, behaviorPhaseRecords, clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
 import { graphScopeVisibility } from "./graph-ui.js";
 import { graphNumericValue, documentedBehaviorPhase, normalizeBehaviorPhase } from "./graph-values.js";
 import { historicalProgramDates, buildSkillMeasurementChart, recoverSkillEntries, skillIntroductionDates, skillObservationValue, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
@@ -8656,7 +8656,7 @@ async function handleParentPhaseDecision(event) {
   button.disabled = true;
   const user = state.currentUser;
   try {
-    const updated = await recordParentPhaseDecision(clientId, { graphKey, action, date, observationKey: first?.value });
+    const updated = await recordGraphPhaseDecision(clientId, { graphKey, action, date, observationKey: first?.value });
     if (state.currentUser !== user) return;
     replaceClient(updated);
     if (currentClient()?.id === clientId) {
@@ -9656,6 +9656,7 @@ function graphTreatmentPhaseLine(graphKey, series = []) {
   }
   if (override?.date) {
     return {
+      ...(graphKey.startsWith("behavior:") && (override.historicalDecision || override.effectiveAt) ? override : {}),
       id: override.id,
       date: override.date,
       label: override.label || "Treatment",
@@ -9673,13 +9674,15 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
   // Reports retain graph annotations but omit the editing/detail surface.
   if (options.readOnly) return "";
   const range = graphSeriesDateRange(series);
-  const lines = options.phaseConfig ? options.phaseConfig.phaseMarkers : customPhaseLinesForGraph(graphKey);
+  const behaviorGraph = graphKey.startsWith("behavior:");
+  const markers = options.phaseConfig ? options.phaseConfig.phaseMarkers : customPhaseLinesForGraph(graphKey);
+  const lines = behaviorGraph ? markers.filter(line => !clinicalPhaseOf(line) && !line.historicalDecision && !line.effectiveAt) : markers;
   const treatmentLine = options.phaseConfig ? options.phaseConfig.treatmentPhaseLine : graphTreatmentPhaseLine(graphKey, series);
   const treatmentRecord = options.phaseConfig ? treatmentLine : treatmentPhaseRecordForGraph(graphKey);
   const managedProgramPhase = lines.some(line => line.effectiveAt || line.historicalDecision);
   const editingId = options.editingId || "";
   const editingLine = editingId ? lines.find((line) => line.id === editingId) : null;
-  const editingTreatment = options.editingTreatment === true;
+  const editingTreatment = !behaviorGraph && options.editingTreatment === true;
   const submitLabel = editingLine ? "Save phase line" : "Add phase line";
   const actionLabel = options.readOnly ? "Environmental phase lines" : "Environmental phase lines";
   if (options.readOnly && !lines.length && !treatmentLine) return "";
@@ -9705,7 +9708,14 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
     `
     : `<p class="muted">No custom environmental phase lines saved for this graph.</p>`;
 
-  const treatmentSummary = treatmentRecord?.deleted
+  const treatmentSummary = behaviorGraph
+    ? `<p class="muted">Manage clinical phases for each behavior in Treatment Plan.</p>
+        ${behaviorPhaseRecords({ phaseMarkers: markers, treatmentPhaseLine: treatmentLine })
+          .sort((a,b) => a.date.localeCompare(b.date)).map(line =>
+            `<p><strong>${escapeHtml(line.label || "Treatment")}</strong> · ${escapeHtml(formatGraphDate(line.date))}
+            ${line.baselineBefore ? " · Earlier unclassified observations count as Baseline" : ""}
+            ${line.note ? ` · ${escapeHtml(line.note)}` : ""}</p>`).join("")}`
+    : treatmentRecord?.deleted
     ? `
         <div class="graph-phase-line-item graph-phase-line-item-treatment">
           <div>
@@ -9810,7 +9820,7 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
   return `
     <section class="graph-phase-line-panel" data-phase-line-panel="${escapeHtml(graphKey)}">
       <div class="graph-analysis-toolbar">
-        <strong>Treatment phase line</strong>
+        <strong>${behaviorGraph ? "Clinical phases" : "Treatment phase line"}</strong>
       </div>
       ${treatmentSummary}
       ${treatmentFormMarkup}
@@ -10372,10 +10382,30 @@ function buildFunderReportPreviewMarkup() {
   `;
 }
 
+function reportBehaviorPhasesChanged(snapshot) {
+  if (!snapshot) return false;
+  const signature = config => JSON.stringify(behaviorPhaseRecords(config).map(record => [
+    record.id, record.date, record.effectiveAt || "", clinicalPhaseOf(record), record.baselineBefore === true
+  ]));
+  const keys = new Set([...Object.keys(snapshot.phases || {}), ...Object.keys(graphPhaseLineStoreForClient())]);
+  for (const key of keys) {
+    if (key.startsWith("behavior:") && signature(snapshotPhaseConfig(snapshot, key)) !== signature(graphPhaseConfig(key))) return true;
+  }
+  return false;
+}
+
 function renderFunderReportPreview() {
   if (!reportPreview || !reportForm) return;
   const refreshButton = document.querySelector("#refresh-report-clinical");
-  if (refreshButton) refreshButton.hidden = !canEditClinical();
+  const finalized = currentClient()?.profile?.funderReport?.metadata?.draftStatus === "finalized";
+  if (refreshButton) refreshButton.hidden = !canEditClinical() || finalized;
+  const warning = document.querySelector("#report-phase-warning");
+  if (warning) {
+    warning.hidden = !reportBehaviorPhasesChanged(reportClinicalContext());
+    warning.textContent = finalized
+      ? "Behavior phases have changed since this finalized report was captured. Its saved configuration is preserved."
+      : "Behavior phases have changed. This report still uses saved phases. Select Refresh from current treatment to update the clinical snapshot.";
+  }
   const contextNote = document.querySelector("#report-clinical-context");
   if (contextNote) contextNote.textContent = reportContextDisclosure();
   const issue = reportSessionIssue();
@@ -10821,6 +10851,90 @@ function bindPlanReviewInputs() {
   });
 }
 
+function renderBehaviorPhaseEditor(mount, behaviorId) {
+  const config = graphPhaseConfig(graphTrendKey("behavior", behaviorId));
+  const records = behaviorPhaseRecords(config).sort((a, b) => a.date.localeCompare(b.date));
+  const latest = records.at(-1);
+  const legacy = latest && records.every(record => record === latest && record.phaseType === "treatment"
+    && !record.historicalDecision && !record.effectiveAt);
+  const today = dateInputValue();
+  const dates = behaviorDecisionDates(currentSessions(), currentClient().id, behaviorId);
+  const choices = [...new Set([...dates, today, ...(legacy ? [latest.date] : [])])]
+    .filter(date => date <= today && (!latest || date > latest.date || (legacy && date === latest.date))).sort().reverse();
+  const phase = behaviorPhaseAt(records, { x: today, recordedAt: new Date().toISOString() });
+  const phaseName = value => value === "intervention" ? "Treatment" : value === "baseline" ? "Baseline" : value || "Unknown";
+  mount.innerHTML = `
+    <div class="program-report-info">
+    <strong>Phase today · ${escapeHtml(phaseName(phase))}</strong>
+    <p class="muted">${dates.length ? `Observations from ${dates[0]} to ${dates.at(-1)}` : "No recorded observations"}. Documented observation phases take priority.</p>
+    ${records.length ? `<ul>${records.map(record => `<li>${escapeHtml(record.date)} · ${escapeHtml(phaseName(clinicalPhaseOf(record)))}
+      ${record.baselineBefore ? " · Earlier unclassified observations count as Baseline" : ""}
+      ${record.decidedAt ? " · Saved " + escapeHtml(record.decidedAt.slice(0, 10)) : ""}</li>`).join("")}</ul>` : ""}
+    ${choices.length ? `<div class="button-row">
+      <label>Effective date<select data-behavior-phase-date>
+        <option value="">Choose a date</option>
+        ${choices.map(date => `<option value="${escapeHtml(date)}">${escapeHtml(date)}${date === today ? " (today)" : ""}</option>`).join("")}
+      </select></label>
+      <label>Clinical decision<select data-behavior-phase-choice>
+        <option value="">Choose a phase</option>
+        <option value="baseline">Baseline from this date</option>
+        <option value="treatment">Treatment from this date · Leave earlier observations unchanged</option>
+        ${!latest || legacy ? '<option value="classify">Treatment from this date · Classify earlier unknowns as Baseline</option>' : ""}
+      </select></label>
+      <button type="button" class="secondary-button" data-save-behavior-phase="${escapeHtml(behaviorId)}">Save phase</button>
+    </div>` : '<p class="muted">A new phase must start after the latest decision.</p>'}
+    <p role="status" class="form-message" data-behavior-phase-message></p>
+    </div>`;
+}
+
+async function handleBehaviorPhaseControl(button) {
+  if (!canEditClinical() || button.disabled) return;
+  const behaviorId = button.dataset.manageBehaviorPhase || button.dataset.saveBehaviorPhase;
+  const mount = button.closest(".plan-target").querySelector("[data-behavior-phase-editor]");
+  const clientId = currentClient()?.id;
+  const active = () => currentView() === "plan" && currentClient()?.id === clientId && mount.isConnected;
+  button.disabled = true;
+  try {
+    if (button.dataset.manageBehaviorPhase) {
+      if (!mount.hidden) {
+        mount.hidden = true;
+        mount.replaceChildren();
+        button.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (!await ensureClientSessionsLoaded(clientId)) throw new Error(state.sessionsLoadError || "Could not load behavior history.");
+      planMessage.textContent = "";
+      if (!active()) return;
+      renderBehaviorPhaseEditor(mount, behaviorId);
+      mount.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      return;
+    }
+    const date = mount.querySelector("[data-behavior-phase-date]").value;
+    const choice = mount.querySelector("[data-behavior-phase-choice]").value;
+    if (!choice || !date) throw new Error("Choose an effective date and a clinical decision.");
+    const baselineBefore = choice === "classify";
+    const legacy = graphTreatmentPhaseLine(graphTrendKey("behavior", behaviorId));
+    if (legacy && !legacy.hidden && ((date === legacy.date && choice === "baseline") || (baselineBefore && date !== legacy.date))) {
+      throw new Error("To classify earlier observations, confirm Treatment on the saved boundary date " + legacy.date + ".");
+    }
+    const action = choice === "baseline" ? "start-baseline" : "start-treatment";
+    const behavior = clientBehaviors().find(item => item.id === behaviorId);
+    const decision = baselineBefore ? "Earlier unclassified observations will count as Baseline." : "Earlier observations will keep their classifications.";
+    if (!window.confirm(`Save ${choice === "baseline" ? "Baseline" : "Treatment"} for ${behavior.name} from ${date}? ${decision} Documented phases take priority. Saved decisions are retained.`)) return;
+    const updated = await recordGraphPhaseDecision(clientId, {
+      graphKey: graphTrendKey("behavior", behaviorId), action, date, baselineBefore, confirmed: true,
+      timezoneOffset: new Date().getTimezoneOffset()
+    });
+    replaceClient(updated);
+    if (!active()) return;
+    renderBehaviorPhaseEditor(mount, behaviorId);
+    mount.querySelector("[data-behavior-phase-message]").textContent = "Phase saved. Session records are unchanged.";
+  } catch (error) {
+    if (active()) (mount.querySelector("[data-behavior-phase-message]") || planMessage).textContent = error.message;
+  } finally { button.disabled = false; }
+}
+
 function renderPlanBehaviorSection(behaviors) {
   const active = behaviors.filter(behavior => behavior.status !== "inactive");
   const retired = behaviors.filter(behavior => behavior.status === "inactive");
@@ -10831,9 +10945,11 @@ function renderPlanBehaviorSection(behaviors) {
       </label>
       <span class="muted">${isRetired ? "Retired — historical data retained" : "Active"}</span>
       <div class="button-row">
+        ${canEditClinical() ? `<button type="button" class="secondary-button" aria-expanded="false" data-manage-behavior-phase="${escapeHtml(behavior.id)}">Manage phases</button>` : ""}
         <button type="button" class="secondary-button" data-open-plan-behavior-graph="${escapeHtml(behavior.id)}">View graph</button>
         <button type="button" class="secondary-button" data-set-plan-behavior-status="${escapeHtml(behavior.id)}" data-next-status="${isRetired ? "active" : "inactive"}">${isRetired ? "Reactivate" : "Retire behavior"}</button>
       </div>
+      <div data-behavior-phase-editor style="grid-column: 1 / -1" hidden></div>
     </div>`;
   return `
     <section class="plan-program">
@@ -11251,6 +11367,8 @@ async function handleDeleteDomain() {
 }
 
 async function handlePlanClick(event) {
+  const phaseButton = event.target.closest("[data-manage-behavior-phase], [data-save-behavior-phase]");
+  if (phaseButton) return handleBehaviorPhaseControl(phaseButton);
   const clinicalAction = event.target.closest("[data-program-clinical-action]");
   if (clinicalAction) { await handleProgramClinicalAction(clinicalAction); return; }
   const reviewJump = event.target.closest("[data-review-jump]");
@@ -11281,7 +11399,10 @@ async function handlePlanClick(event) {
   }
   const openBehaviorGraph = event.target.closest("[data-open-plan-behavior-graph]");
   if (openBehaviorGraph) {
-    openBehaviorGraphModal(openBehaviorGraph.dataset.openPlanBehaviorGraph);
+    const clientId = currentClient()?.id;
+    if (await ensureClientSessionsLoaded(clientId) && currentClient()?.id === clientId && currentView() === "plan") {
+      openBehaviorGraphModal(openBehaviorGraph.dataset.openPlanBehaviorGraph);
+    } else if (currentClient()?.id === clientId && state.sessionsLoadError) planMessage.textContent = state.sessionsLoadError;
     return;
   }
   const addBehavior = event.target.closest("[data-add-plan-behavior]");
@@ -13085,6 +13206,10 @@ async function handleGraphPhaseLineSubmit(event) {
   const existingId = String(values.get("phaseLineId") || "").trim();
   const startDate = form.dataset.startDate || "";
   const endDate = form.dataset.endDate || "";
+  if (graphKey.startsWith("behavior:") && (formKind === "treatment" || clinicalPhaseOf({ label }))) {
+    graphsMessage.textContent = "Use Treatment Plan to set clinical phases. Choose a different label for an environmental annotation.";
+    return;
+  }
   if (!date || (formKind === "treatment" && !label)) {
     graphsMessage.textContent = formKind === "treatment"
       ? "Treatment phase line date and label are required."
@@ -13649,6 +13774,7 @@ function renderReportChartSection(container, sessions, kind, context = null) {
       },
       allSeries: allBehaviorSeries,
       reportFrequencyLevels: true,
+      behaviorPhaseEnd: period[1],
       context,
       visibleBehaviorIds: (context?.behaviors || clientBehaviors()).map((behavior) => behavior.id)
     });
@@ -13723,6 +13849,10 @@ function renderReportBehaviorOverviewChart(container, sessions, context = null, 
     emptyMessage: "No behavior data in this report range",
     phaseMarkers: behaviorOverviewPhaseConfig.phaseMarkers,
     treatmentPhaseLine: behaviorOverviewPhaseConfig.treatmentPhaseLine,
+    behaviorPhases: new Map(behaviorSeries.map(item => {
+      const key = graphTrendKey("behavior", item.meta.behaviorId);
+      return [item.meta.behaviorId, behaviorPhaseRecords(context ? snapshotPhaseConfig(context, key) : graphPhaseConfig(key), reportForm.elements.endDate?.value)];
+    })),
     graphType: "behavior",
     showTrendLine: trendLineEnabled(behaviorOverviewGraphKey),
     showPointMarkers: true,
@@ -13801,18 +13931,21 @@ function renderCharts() {
     });
     const behaviorOverviewGraphKey = graphTrendKey("behavior", "overview");
     const behaviorOverviewPhaseConfig = graphPhaseConfig(behaviorOverviewGraphKey, behaviorSeries);
+    const behaviorPhases = new Map(allBehaviorSeries.map(item => [item.meta.behaviorId,
+      behaviorPhaseRecords(graphPhaseConfig(graphTrendKey("behavior", item.meta.behaviorId)))]));
     drawBehaviorMeasurementChart(document.querySelector("#behavior-chart"), behaviorSeries, {
       layoutMode: "graphs",
       yStep: 1,
       yLabel: "frequency",
       emptyMessage: "Save a session to graph behavior observations",
-    phaseMarkers: behaviorOverviewPhaseConfig.phaseMarkers,
-    treatmentPhaseLine: behaviorOverviewPhaseConfig.treatmentPhaseLine,
-    graphType: "behavior",
-    showTrendLine: trendLineEnabled(behaviorOverviewGraphKey),
-    showPointMarkers: state.behaviorGraphShowPoints,
-    suppressAutoTreatmentBoundary: anySeriesDataBeforeRange(allBehaviorSeries, range.startDate)
-  });
+      behaviorPhases,
+      phaseMarkers: behaviorOverviewPhaseConfig.phaseMarkers,
+      treatmentPhaseLine: behaviorOverviewPhaseConfig.treatmentPhaseLine,
+      graphType: "behavior",
+      showTrendLine: trendLineEnabled(behaviorOverviewGraphKey),
+      showPointMarkers: state.behaviorGraphShowPoints,
+      suppressAutoTreatmentBoundary: anySeriesDataBeforeRange(allBehaviorSeries, range.startDate)
+    });
     const behaviorOverviewScrollWrap = document.querySelector("#behavior-chart")?.parentElement;
     behaviorOverviewScrollWrap?.classList.remove("is-scrollable");
     const behaviorChartContainer = document.querySelector("#behavior-chart")?.closest(".chart-panel");
@@ -13838,6 +13971,7 @@ function renderCharts() {
               : behaviorSeries,
             {
               graphType: "behavior",
+              behaviorPhases,
               phaseMarkers: behaviorOverviewPhaseConfig.phaseMarkers,
               treatmentPhaseLine: behaviorOverviewPhaseConfig.treatmentPhaseLine,
               rangeLabel: state.behaviorGraphAnalyzeAllData ? "All data" : range.label
@@ -14616,6 +14750,7 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
     const graphKey = graphTrendKey("behavior", chart.behaviorId);
     const phaseConfig = context ? snapshotPhaseConfig(context, graphKey) : graphPhaseConfig(graphKey, chart.series);
     const gate = drawBehaviorMeasurementChart(container.querySelector(`[data-${chartAttribute}="${index}"]`), chart.series, {
+      behaviorPhaseEnd: options.behaviorPhaseEnd,
       layoutMode: options.layoutMode,
       yStep: 1,
       yLabel: "frequency",
@@ -14644,6 +14779,7 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
           : chart.series;
         const analysis = buildBehaviorMeasurementAnalysis(analysisSeries, {
           graphType: "behavior",
+          behaviorPhaseEnd: options.behaviorPhaseEnd,
           phaseMarkers: phaseConfig.phaseMarkers,
           treatmentPhaseLine: phaseConfig.treatmentPhaseLine,
           rangeLabel: state.behaviorGraphAnalyzeAllData && !isReportChart ? "All data" : range.label

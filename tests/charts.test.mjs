@@ -485,7 +485,7 @@ test('behavior graph analysis reports reduction, overlap, and immediacy metrics'
       { x: '2026-06-09', y: 2 }
     ]
   }], {
-    treatmentPhaseLine: { date: '2026-06-03' }, graphType: 'behavior'
+    treatmentPhaseLine: { date: '2026-06-03', historicalDecision: true, baselineBefore: true }, graphType: 'behavior'
   });
 
   assert.equal(analysis.graphType, 'behavior');
@@ -508,14 +508,14 @@ test('behavior interpretation uses increase wording when treatment rises above b
       { x: '2026-06-05', y: 9 }
     ]
   }], {
-    treatmentPhaseLine: { date: '2026-06-03' }, graphType: 'behavior'
+    treatmentPhaseLine: { date: '2026-06-03', historicalDecision: true, baselineBefore: true }, graphType: 'behavior'
   });
 
   assert.match(analysis.analyses[0].interpretation, /increase from baseline/i);
   assert.doesNotMatch(analysis.analyses[0].interpretation, /-\d+(\.\d+)?% reduction from baseline/i);
 });
 
-test('editing the treatment phase line recalculates behavior baseline and treatment metrics', () => {
+test('explicit treatment decisions recalculate behavior baseline and treatment metrics', () => {
   const series = [{
     name: 'Aggression',
     meta: { behaviorId: 'behavior-1' },
@@ -525,11 +525,13 @@ test('editing the treatment phase line recalculates behavior baseline and treatm
       { x: '2026-06-05', y: 4 }
     ]
   }];
-  const defaultAnalysis = buildGraphAnalysis(series, { treatmentPhaseLine: { date: '2026-06-03' }, graphType: 'behavior' });
+  const defaultAnalysis = buildGraphAnalysis(series, { treatmentPhaseLine: { date: '2026-06-03', historicalDecision: true, baselineBefore: true }, graphType: 'behavior' });
   const shiftedAnalysis = buildGraphAnalysis(series, {
     graphType: 'behavior',
     treatmentPhaseLine: {
       date: '2026-06-05',
+      historicalDecision: true,
+      baselineBefore: true,
       label: 'Treatment',
       lineStyle: 'solid',
       phaseType: 'userTreatmentOverride'
@@ -780,7 +782,7 @@ test('baseline and treatment comparison calculate with one point in each phase f
       { x: '2026-06-01', y: 8 },
       { x: '2026-06-03', y: 3 }
     ]
-  }], { treatmentPhaseLine: { date: '2026-06-03' }, graphType: 'behavior' });
+  }], { treatmentPhaseLine: { date: '2026-06-03', historicalDecision: true, baselineBefore: true }, graphType: 'behavior' });
 
   assert.equal(analysis.analyses[0].baselineLevel, 8);
   assert.equal(analysis.analyses[0].treatmentLevel, 3);
@@ -841,14 +843,14 @@ test('skill analysis still calculates baseline level when stored phase labels ma
   assert.match(analysis.analyses[0].interpretation, /Baseline level was 25% based on 1 baseline data point/i);
 });
 
-test('behavior analysis still calculates baseline level when stored phase labels mark the first point as intervention', () => {
+test('an explicit baseline decision classifies legacy intervention labels without documentation', () => {
   const analysis = buildGraphAnalysis([{
     name: 'Aggression',
     points: [
       { x: '2026-06-01', y: 7, phase: 'intervention' },
       { x: '2026-06-03', y: 4, phase: 'intervention' }
     ]
-  }], { treatmentPhaseLine: { date: '2026-06-03' }, graphType: 'behavior' });
+  }], { treatmentPhaseLine: { date: '2026-06-03', historicalDecision: true, baselineBefore: true }, graphType: 'behavior' });
 
   assert.equal(analysis.analyses[0].baselineLevel, 7);
   assert.equal(analysis.analyses[0].treatmentLevel, 4);
