@@ -99,10 +99,12 @@ export function behaviorLevels(history, end, configs) {
       const value = behaviorObservationValues(entry, session).find(v => v.measurementType === "frequency")?.y;
       if (value == null || value < 0) continue;
       const phase = observationPhase(entry, session.date, phases.get(id));
-      if (!phase || (phase !== "baseline" && session.date < windows[1].start)) continue;
+      // Date windows require a valid observation, not a documented treatment phase.
+      // Unknown phases stay unclassified and never contribute to baseline.
+      if (phase !== "baseline" && session.date < windows[1].start) continue;
       if (!groups.has(id)) groups.set(id, new Map());
       const byPhase = groups.get(id);
-      const bucket = phase === "baseline" ? "baseline" : "treatment";
+      const bucket = phase === "baseline" ? "baseline" : "dated";
       if (!byPhase.has(bucket)) byPhase.set(bucket, { counters: new Map(), increments: 0 });
       addObservation(byPhase.get(bucket), entry, value);
     }

@@ -57,15 +57,22 @@ test("identity, cumulative corrections, distinct visits, withdrawals and units",
   assert.deepEqual(values(result.get("b")), [[0,null],[0,null],[1,"0.0"],[1,"0.0"]]);
 });
 
-test("explicit phases override markers and unknown phases do not fabricate baseline or treatment", () => {
-  const sessions = [session("unknown","2024-08-01",observation(30,{phase:"intervention"})),
-    session("assigned","2024-08-10",observation(6,{phase:""})),
-    session("override",end,observation(2,{phase:"baseline"}))];
-  const config={treatmentPhaseLine:{date:"2024-08-05"},phaseMarkers:[{date:"2024-09-01",label:"Baseline"}]};
-  assert.deepEqual(values(levels(sessions,config).get("a")), [[1,"2.0"],[0,null],[1,"6.0"],[1,"6.0"]]);
-  const rows=levels(sessions).get("a");
-  assert.deepEqual(values(rows),[[1,"2.0"],[0,null],[0,null],[0,null]]);
-  assert.match(behaviorNarrative("A",rows), /Insufficient data/);
+test("unknown phases contribute to dated averages without establishing baseline", () => {
+  const sessions = [
+    session("previous", "2024-02-01", observation(4, {phase: ""})),
+    session("unknown", "2024-08-01", observation(30, {phase: "intervention"})),
+    session("assigned", "2024-08-10", observation(6, {phase: ""})),
+    session("zero", end, observation(0, {phase: ""})),
+    session("missing", end, observation(null, {phase: ""}))
+  ];
+  const rows = levels(sessions).get("a");
+  assert.deepEqual(values(rows), [[0,null],[1,"4.0"],[3,"12.0"],[2,"3.0"]]);
+  assert.match(behaviorNarrative("A", rows), /3\.0 instances per session during the most recent four weeks/);
+
+  const config = {treatmentPhaseLine:{date:"2024-08-05"},phaseMarkers:[{date:"2024-09-01",label:"Baseline"}]};
+  const override = session("override", end, observation(2, {phase: "baseline"}));
+  assert.deepEqual(values(levels([...sessions, override], config).get("a")),
+    [[1,"2.0"],[1,"4.0"],[3,"12.0"],[2,"3.0"]]);
 });
 
 test("recent data may be absent even when both six-month averages exist", () => {
