@@ -24,7 +24,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
   sessions.push({id:"care",clientId:"c",agency:client.agency,date:day(1),serviceType:"parent-training",
     parentGoals:[{...goal,fidelity:0,opportunities:2,independent:0}]});
   sessions.push({id:"counts",clientId:"c",agency:client.agency,date:day(10),serviceType:"97153",
-    behaviors:[{behaviorId:"b",frequency:0},{behaviorId:"other",frequency:2}]});
+    behaviors:[{behaviorId:"b",frequency:0,phase:"treatment"},{behaviorId:"other",frequency:2}]});
   await writeFile(process.env.DB_PATH,JSON.stringify({clients:[client],sessions,users:[],auditLog:[]}));
   const {createAppServer} = await import("../server.js");
   const server = createAppServer();
@@ -69,7 +69,13 @@ test("draft graph choices round-trip by period through preview, export and reloa
   const range=page.locator("#report-behavior-range");
   assert.equal(await range.inputValue(),"authorization");
   const stats=await page.locator(".report-stat-grid").innerText();
+  const levels = page.locator('table[aria-label="Tantrum frequency levels"]');
+  const authorizationLevels = await levels.innerText();
+  // The only documented treatment observation predates the displayed range.
+  assert.deepEqual(await levels.locator("tbody td:last-child").allTextContents(),
+    ["0.0", "Insufficient data", "0.0", "0.0"]);
   await range.selectOption("history");
+  assert.equal(await levels.innerText(), authorizationLevels);
   await choice("behavior-details","Leaving seat — Frequency").waitFor();
   assert.equal(await page.locator(".report-stat-grid").innerText(),stats);
   assert.equal(await page.locator('#funder-report-form input[name="startDate"]').inputValue(),rangeA);
@@ -96,6 +102,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
   await changeStart(rangeB);
   for (const c of [frequency,duration,skill,parent]) assert.equal(await c.isChecked(),true);
   await frequency.uncheck();
+  assert.equal(await page.locator("#report-behavior-charts .behavior-levels").count(),0);
   assert.deepEqual(await visibleUnits("#report-behavior-charts"),["Duration (unit unspecified)"]);
   await save();
   await page.reload();
@@ -144,6 +151,9 @@ test("draft graph choices round-trip by period through preview, export and reloa
   await changeStart(day(12));
   await page.locator('#funder-report-form input[name="endDate"]').fill(day(9));
   await choice("behavior-details","Leaving seat — Frequency").waitFor();
+  assert.deepEqual(await levels.locator("tbody td:last-child").allTextContents(),
+    ["Insufficient data", "Insufficient data", "0.0", "0.0"]);
+  assert.ok((await levels.innerText()).includes(day(9)));
   await frequency.uncheck();
   const overview = page.locator("#report-behavior-overview canvas");
   assert.deepEqual(await overview.evaluate(c=>c.__clinicalGraphRenderState.series.map(s=>s.name)),["Leaving seat"]);

@@ -1,3 +1,4 @@
+import { behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
 import { buildParentTrainingChartModels, firstParentObservations } from "./parent-training-graphs.js";
 import { authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
@@ -10300,7 +10301,8 @@ function buildFunderReportPreviewMarkup() {
         ${reportParagraph(values.get("behaviorSupportPlan") || "Behavior support plan content can be pasted by the supervising BCBA.")}
       </section>
       <section>
-        <h3>Behavior Graphs</h3>
+        <h3>Behavior Reduction</h3>
+        <p>Behavioral levels are reported across consecutive six-month periods to evaluate longitudinal treatment outcomes. Current levels of responding are calculated using the most recent four weeks of treatment data to characterize the client's current clinical presentation.</p>
         <div id="report-behavior-overview" class="chart-zone" data-report-lazy-chart="behavior-overview"></div>
         <div id="report-behavior-charts" class="chart-zone" data-report-lazy-chart="behavior-details"></div>
       </section>
@@ -13646,6 +13648,7 @@ function renderReportChartSection(container, sessions, kind, context = null) {
         label: entireHistory ? "Entire treatment history" : "Authorization period"
       },
       allSeries: allBehaviorSeries,
+      reportFrequencyLevels: true,
       context,
       visibleBehaviorIds: (context?.behaviors || clientBehaviors()).map((behavior) => behavior.id)
     });
@@ -13657,6 +13660,7 @@ function renderReportChartSection(container, sessions, kind, context = null) {
     });
   }
   const choices = applyReportGraphInclusion(container, kind, period, state.reportExcludedGraphs, renderReportGraphAnalysisMarkup, entireHistory ? "Entire treatment history" : "Authorization period");
+  if (kind === "behavior-details") renderReportBehaviorLevels(container, history, period[1]);
   const list = reportForm.querySelector(`[data-graph-choices="${kind}"]`);
   if (list) {
     list.innerHTML = [...choices].map(([key, label]) => `
@@ -13664,6 +13668,39 @@ function renderReportChartSection(container, sessions, kind, context = null) {
         ${state.reportExcludedGraphs.has(key) ? "" : "checked"} ${canEditClinical() ? "" : "disabled"}> ${escapeHtml(label)}</label>
     `).join("");
     list.parentElement.hidden = !choices.size;
+  }
+}
+
+function renderReportBehaviorLevels(container, history, end) {
+  const plots = new Map();
+  const configs = new Map();
+  for (const canvas of container.querySelectorAll("canvas")) {
+    const rendered = canvas.__clinicalGraphRenderState;
+    const item = rendered?.series[0];
+    if (item?.points[0]?.measurementType !== "frequency") continue;
+    const id = item.meta.behaviorId;
+    plots.set(id, { canvas, name: item.name });
+    configs.set(id, rendered.options);
+  }
+  if (!plots.size) return;
+  for (const [id, rows] of behaviorLevels(history, end, configs)) {
+    const { canvas, name } = plots.get(id);
+    const panel = canvas.closest(".chart-panel");
+    // Excluding other units can regenerate a frequency-only graph analysis.
+    panel.querySelector("[data-behavior-analysis] .report-graph-analysis")?.remove();
+    const anchor = canvas.__graphInspection?.surface || canvas;
+    anchor.insertAdjacentHTML("afterend", `
+      <div class="behavior-levels report-table-wrap">
+        <table class="fade-plan-table report-breakdown-table" aria-label="${escapeHtml(name)} frequency levels">
+          <thead><tr><th scope="col">Metric</th><th scope="col">Average instances per session</th></tr></thead>
+          <tbody>${rows.map(row => `
+            <tr>
+              <td>${row.label}<br><small>${row.start ? row.start + " to " + row.end : "Through " + end} · ${row.count} session${row.count === 1 ? "" : "s"}</small></td>
+              <td>${row.average ?? "Insufficient data"}</td>
+            </tr>`).join("")}</tbody>
+        </table>
+        <p>${escapeHtml(behaviorNarrative(name, rows))}</p>
+      </div>`);
   }
 }
 
@@ -14578,7 +14615,7 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
   charts.forEach((chart, index) => {
     const graphKey = graphTrendKey("behavior", chart.behaviorId);
     const phaseConfig = context ? snapshotPhaseConfig(context, graphKey) : graphPhaseConfig(graphKey, chart.series);
-    drawBehaviorMeasurementChart(container.querySelector(`[data-${chartAttribute}="${index}"]`), chart.series, {
+    const gate = drawBehaviorMeasurementChart(container.querySelector(`[data-${chartAttribute}="${index}"]`), chart.series, {
       layoutMode: options.layoutMode,
       yStep: 1,
       yLabel: "frequency",
@@ -14594,6 +14631,11 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
       )
     });
     const analysisMount = container.querySelector(`[data-behavior-analysis="${escapeHtml(String(chart.behaviorId))}"]`);
+    if (analysisMount && options.reportFrequencyLevels && gate.type === "frequency") {
+      // Frequency levels are rendered after the graph picker resolves exclusions.
+      analysisMount.innerHTML = gate.notice ? `<p class="muted" role="status">${escapeHtml(gate.notice)}</p>` : "";
+      return;
+    }
     if (analysisMount) {
       analysisMount.innerHTML = '<p class="muted">Loading graph analysis...</p>';
       analysisTasks.push(() => {

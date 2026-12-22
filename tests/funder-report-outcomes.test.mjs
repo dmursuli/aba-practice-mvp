@@ -129,9 +129,25 @@ test("funder preview and exports retain separate clinical series and omit pooled
   }
   assert.equal((await details.innerText()).match(/different measurement types/g)?.length,1);
 
+  const summaries = details.locator(".behavior-levels");
+  const summaryText = () => summaries.allTextContents();
+  const previewLevels = await summaryText();
+  assert.equal(previewLevels.length, 3);
+  assert.equal(await report.getByText("Behavioral levels are reported", {exact:false}).count(), 1);
+  assert.deepEqual(await summaries.first().locator("tbody td:last-child").allTextContents(),
+    ["0.0", "Insufficient data", "1.0", "1.0"]);
+  assert.deepEqual(await summaries.nth(1).locator("tbody td:last-child").allTextContents(),
+    ["Insufficient data", "Insufficient data", "5.0", "5.0"]);
+  assert.deepEqual(await summaries.nth(2).locator("tbody td:last-child").allTextContents(),
+    ["8.0", "Insufficient data", "9.0", "9.0"]);
+  assert.match(previewLevels[0], /Tantrum averaged 1.0 instances per session/);
+
   const downloaded = page.waitForEvent("download");
   await page.locator("#download-funder-html").click();
   const html = await readFile(await (await downloaded).path(), "utf8");
+  assert.deepEqual(await page.evaluate(source => Array.from(
+    new DOMParser().parseFromString(source, "text/html").querySelectorAll(".behavior-levels"),
+    node => node.textContent), html), previewLevels);
   assert.doesNotMatch(html, pooled);
   assert.ok(html.includes(progress));
   assert.match(html, /<strong>5<\/strong><span>Sessions reviewed<\/span>/);
@@ -153,6 +169,7 @@ test("funder preview and exports retain separate clinical series and omit pooled
   await page.evaluate(() => { window.print = () => { document.body.dataset.printReady = "yes"; }; });
   await page.locator("#print-funder-report").click();
   await page.waitForSelector('body[data-print-ready="yes"]');
+  assert.deepEqual(await summaryText(), previewLevels);
   assert.deepEqual(await readPlots(),previewPlots);
   const printedSkill = await report.locator('[data-report-program-chart="p0"]').evaluate(seriesData);
   assert.deepEqual(printedSkill.values, [0,30]);
