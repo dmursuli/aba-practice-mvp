@@ -10649,7 +10649,7 @@ function renderPlanReview() {
     return;
   }
   const groupedPrograms = groupedProgramsByDomain(visiblePrograms);
-  renderPlanDomainTabs(groupedPrograms.map(([domain]) => domain));
+  renderPlanDomainTabs(groupedPrograms);
 
   planReview.innerHTML = `
     <section class="plan-status-legend">
@@ -10943,21 +10943,21 @@ function programHasPlanContentForTab(program, tab) {
   return programMatchesPlanTab(program, tab);
 }
 
-function renderPlanDomainTabs(domains) {
+function renderPlanDomainTabs(groupedPrograms) {
   if (state.activePlanReviewFilter) {
     planDomainTabs.innerHTML = "";
     return;
   }
-  if (!domains.length) {
+  if (!groupedPrograms.length) {
     planDomainTabs.innerHTML = "";
     return;
   }
-  if (!state.activePlanDomain || !domains.includes(state.activePlanDomain)) {
-    state.activePlanDomain = domains[0];
+  if (!state.activePlanDomain || !groupedPrograms.some(([domain]) => domain === state.activePlanDomain)) {
+    state.activePlanDomain = groupedPrograms[0][0];
   }
-  planDomainTabs.innerHTML = domains.map((domain) => `
+  planDomainTabs.innerHTML = groupedPrograms.map(([domain, domainPrograms]) => `
     <button type="button" class="domain-tab ${domain === state.activePlanDomain ? "active" : ""}" data-plan-domain-tab="${escapeHtml(domain)}">
-      ${escapeHtml(domain)}
+      ${escapeHtml(domain)} (${domainPrograms.length})
     </button>
   `).join("");
   planDomainTabs.querySelectorAll("[data-plan-domain-tab]").forEach((button) => {
