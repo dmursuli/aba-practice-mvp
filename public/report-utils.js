@@ -520,24 +520,9 @@ export function buildEditableSkillAcquisitionSummary(model = {}) {
   const onHoldTargets = Array.isArray(model.onHoldTargets) ? model.onHoldTargets : [];
   const activeTargets = Array.isArray(model.activeTargets) ? model.activeTargets : [];
   const domainBreakdown = Array.isArray(model.domainBreakdown) ? model.domainBreakdown : [];
-  const totals = model.totals || {
-    masteredGoals: masteredGoals.length,
-    masteredTargets: masteredTargets.length,
-    onHoldTargets: onHoldTargets.length,
-    activeTargets: activeTargets.length,
-    totalTargets: masteredTargets.length + onHoldTargets.length + activeTargets.length
-  };
   const narrative = `During this authorization period, the client mastered ${masteredGoals.length} skill acquisition goal${masteredGoals.length === 1 ? "" : "s"} and ${masteredTargets.length} skill acquisition target${masteredTargets.length === 1 ? "" : "s"}. ${activeTargets.length} target${activeTargets.length === 1 ? "" : "s"} remain active and ${onHoldTargets.length} target${onHoldTargets.length === 1 ? "" : "s"} ${onHoldTargets.length === 1 ? "is" : "are"} currently on hold. Continued intervention is recommended to promote generalization, maintenance, and acquisition of remaining treatment targets.`;
 
-  const lines = [
-    "Status Summary:",
-    `- Goals mastered during authorization period: ${totals.masteredGoals || 0}`,
-    `- Mastered skill acquisition targets: ${totals.masteredTargets || 0} during authorization period`,
-    `- Active skill acquisition targets: ${totals.activeTargets || 0}`,
-    `- Skill acquisition targets on hold: ${totals.onHoldTargets || 0}`,
-    `- Total skill acquisition targets reviewed: ${totals.totalTargets || 0}`
-  ];
-
+  const lines = [];
   const undatedTargets = (model.masteredTargets || []).filter(target => !target.masteredDate).length;
   if (undatedTargets || model.undatedMasteredGoals) {
     lines.push(`Mastery date unavailable for ${model.undatedMasteredGoals || 0} goal(s) and ${undatedTargets} target(s). These decisions cannot be attributed to this authorization period.`);
@@ -581,7 +566,7 @@ export function buildEditableSkillAcquisitionSummary(model = {}) {
   }
 
   lines.push("", "Narrative summary:", narrative);
-  return lines.join("\n");
+  return lines.join("\n").trimStart();
 }
 
 export function buildFunderDraftRecord({

@@ -100,6 +100,12 @@ test("funder preview and exports retain separate clinical series and omit pooled
   await page.goto(url + "/?view=report&client=c");
   const report = page.locator(".report-document");
   await report.getByText("Sessions reviewed", { exact: true }).waitFor();
+  const skills = page.locator('textarea[name="skillAcquisitionSummary"]');
+  const generated = await skills.inputValue();
+  assert.doesNotMatch(generated, /Status Summary:|Total skill acquisition targets reviewed:/);
+  assert.match(generated, /Goals Mastered During Authorization Period:/);
+  const skillSection = report.locator("section").filter({has:page.getByRole("heading",{name:"Skill Acquisition Goal and Target Summary"})}).last();
+  assert.doesNotMatch(await skillSection.innerText(), /Status Summary:/);
   const stats = report.locator(".report-stat-grid");
   assert.deepEqual(await stats.locator("span").allTextContents(), ["Sessions reviewed", "Sessions completed", "Targets with data"]);
   assert.deepEqual(await stats.locator("strong").allTextContents(), ["5", "1", "3"]);
@@ -202,6 +208,7 @@ test("funder preview and exports retain separate clinical series and omit pooled
   assert.ok(html.includes(printedSkill.image));
   assert.ok(printedSkill.markers.includes("mastery"));
   await page.emulateMedia({media:"print"});
+  assert.doesNotMatch(await skillSection.innerText(), /Status Summary:|Total skill acquisition targets reviewed:/);
   assert.deepEqual(await tableRows(),previewRows);
   assert.equal(await report.locator("canvas").count(),9);
   assert.equal(await report.locator("[data-report-program-analysis]").count(),2);
@@ -217,6 +224,20 @@ test("funder preview and exports retain separate clinical series and omit pooled
   assert.ok((await report.innerText()).includes(progress));
   assert.ok((await page.pdf()).subarray(0, 5).equals(Buffer.from("%PDF-")));
   await page.emulateMedia({media:"screen"});
+  const legacy = `Clinician introduction.
+Status Summary:
+- Goals mastered during authorization period: 0
+- Mastered skill acquisition targets: 1 during authorization period
+- Active skill acquisition targets: 1
+- Skill acquisition targets on hold: 0
+- Total skill acquisition targets reviewed: 2
+
+${generated}
+Clinician conclusion.`;
+  await skills.evaluate((field, text) => {
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }, legacy);
   await page.locator("#save-funder-report").click();
   await page.waitForFunction(() => document.querySelector("#funder-export-status").textContent.includes("Draft saved"));
   await page.reload();
@@ -227,6 +248,10 @@ test("funder preview and exports retain separate clinical series and omit pooled
   const stored = JSON.parse(await readFile(process.env.DB_PATH, "utf8"));
   assert.deepEqual(stored.clients[0].profile.graphPhaseLines,client.profile.graphPhaseLines);
   const draft = stored.clients[0].profile.funderReport;
+  assert.equal(draft.skillAcquisitionSummary, legacy);
+  assert.equal(await skills.inputValue(), `Clinician introduction.\n${generated}\nClinician conclusion.`);
+  assert.doesNotMatch(await skillSection.innerText(), /Status Summary:|Total skill acquisition targets reviewed:/);
+  assert.match(await skillSection.innerText(), /Clinician introduction\.[\s\S]*Clinician conclusion\./);
   assert.equal(draft.clinicalSnapshot.reportingPeriod.startDate, draft.startDate);
   assert.equal(draft.clinicalSnapshot.reportingPeriod.endDate, draft.endDate);
   assert.ok(draft.progressSummary.includes(progress));

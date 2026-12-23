@@ -633,8 +633,7 @@ test("editable skill acquisition summary keeps mastered goal count aligned with 
   assert.equal(model.totals.masteredGoals, 2);
   assert.equal(model.masteredGoalsDuringPeriod.length, 2);
   assert.equal(listedGoals, 2);
-  assert.match(text, /- Goals mastered during authorization period: 2/);
-  assert.match(text, /- Mastered skill acquisition targets: 2/);
+  assert.doesNotMatch(text, /Status Summary:|- Goals mastered during authorization period:|- Mastered skill acquisition targets:/);
 });
 
 test("editable skill acquisition summary shows mastered goals, grouped targets, and clean empty states", () => {
@@ -682,12 +681,8 @@ test("editable skill acquisition summary shows mastered goals, grouped targets, 
     ]
   });
 
-  assert.match(text, /Status Summary:/);
-  assert.match(text, /- Goals mastered during authorization period: 1/);
-  assert.match(text, /- Mastered skill acquisition targets: 1/);
-  assert.match(text, /- Active skill acquisition targets: 1/);
-  assert.match(text, /- Skill acquisition targets on hold: 0/);
-  assert.match(text, /- Total skill acquisition targets reviewed: 2/);
+  assert.doesNotMatch(text, /Status Summary:|- Goals mastered during authorization period:|- Mastered skill acquisition targets:/);
+  assert.doesNotMatch(text, /- Active skill acquisition targets:|- Skill acquisition targets on hold:|- Total skill acquisition targets reviewed:/);
   assert.match(text, /Domain Breakdown:/);
   assert.match(text, /\| Domain \| Active Goals \| Mastered Goals \| On-Hold Goals \| % Goals Mastered \| Active Targets \| Mastered Targets \| On-Hold Targets \| % Targets Mastered \|/);
   assert.match(text, /\| Communication \| 0 \| 1 \| 0 \| 100% \| 0 \| 1 \| 0 \| 100% \|/);
@@ -703,7 +698,7 @@ test("editable skill acquisition summary shows mastered goals, grouped targets, 
   assert.match(text, /Narrative summary:/);
 });
 
-test("skill acquisition status summary shows zero counts when categories are empty", () => {
+test("empty skill acquisition narrative keeps the detailed sections without the status block", () => {
   const text = buildEditableSkillAcquisitionSummary({
     masteredGoalsDuringPeriod: [],
     masteredTargets: [],
@@ -711,11 +706,9 @@ test("skill acquisition status summary shows zero counts when categories are emp
     activeTargets: []
   });
 
-  assert.match(text, /- Goals mastered during authorization period: 0/);
-  assert.match(text, /- Mastered skill acquisition targets: 0/);
-  assert.match(text, /- Active skill acquisition targets: 0/);
-  assert.match(text, /- Skill acquisition targets on hold: 0/);
-  assert.match(text, /- Total skill acquisition targets reviewed: 0/);
+  assert.doesNotMatch(text, /Status Summary:|- Goals mastered during authorization period:|- Total skill acquisition targets reviewed:/);
+  assert.match(text, /^Goals Mastered During Authorization Period:/);
+  assert.match(text, /Mastered Skill Acquisition Targets:/);
 });
 
 test("skill acquisition identities prefer stable ids before normalized text", () => {

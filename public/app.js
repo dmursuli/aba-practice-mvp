@@ -10129,6 +10129,15 @@ function applyFunderReportDraft(draft = {}) {
       field.value = String(draft[field.name] || "");
     }
     const restoredAutofill = generatedSectionAutofill[field.name];
+    if (field.name === "skillAcquisitionSummary") {
+      // Match only the complete generated block, including the older short count format.
+      const untouched = field.value === restoredAutofill;
+      field.value = field.value.replace(/^Status Summary:\r?\n- Goals mastered during authorization period: \d+\r?\n- Mastered skill acquisition targets: \d+(?: during authorization period)?\r?\n- Active skill acquisition targets: \d+\r?\n- Skill acquisition targets on hold: \d+\r?\n- Total skill acquisition targets reviewed: \d+(?:\r?\n(?:\r?\n)?|$)/gm, "");
+      if (untouched) {
+        field.dataset.autofillValue = field.value;
+        return;
+      }
+    }
     if (typeof restoredAutofill === "string" && restoredAutofill) {
       field.dataset.autofillValue = restoredAutofill;
       // Retire the old sentence only when the saved autofill proves the text was untouched.
