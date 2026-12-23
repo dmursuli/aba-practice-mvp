@@ -225,8 +225,7 @@ function normalizeDateOnly(value = "") {
   const candidate = text.includes("T") ? text.slice(0, 10) : text;
   const match = candidate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return "";
-  const date = new Date(`${candidate}T00:00:00`);
-  return Number.isNaN(date.getTime()) ? "" : candidate;
+  return validReportDate(candidate) ? candidate : "";
 }
 
 function explicitMasteryDate(source = {}) {
@@ -250,14 +249,6 @@ function isDateInRange(value = "", startDate = "", endDate = "") {
   return (!startDate || date >= startDate) && (!endDate || date <= endDate);
 }
 
-function firstChangeDate(planChangeLog = [], predicate = () => false) {
-  return (planChangeLog || [])
-    .filter((change) => predicate(change))
-    .map((change) => normalizeDateOnly(change?.date))
-    .filter(Boolean)
-    .sort((a, b) => a.localeCompare(b))[0] || "";
-}
-
 export function skillAcquisitionGoalIdentity(goal = {}) {
   return sanitizeText(goal.programId || goal.goalId)
     || [
@@ -279,107 +270,127 @@ export function skillAcquisitionTargetIdentity(target = {}) {
 export function summarizeSkillAcquisitionReport({
   programs = [],
   planChangeLog = [],
+  addressed = null,
   startDate = "",
   endDate = ""
 } = {}) {
   const goalMap = new Map();
   const goalChangeMap = new Map();
   const periodTargets = new Map();
+  const historicalTargets = [];
   const targetStatusMap = {
     mastered: new Map(),
     paused: new Map(),
     active: new Map()
   };
 
-  (programs || []).forEach((program) => {
-    const programStatus = normalizeSkillStatus(program?.status || "active");
-    const programEntry = {
-      programId: sanitizeText(program?.id),
-      goalId: sanitizeText(program?.id),
-      programName: sanitizeText(program?.name),
-      goalName: sanitizeText(program?.name),
-      domain: sanitizeText(program?.domain || "General"),
-      objective: sanitizeText(program?.objective),
-      status: programStatus,
-      masteredDate: explicitMasteryDate({
-        masteredDate: program?.masteredDate,
-        masteryDate: program?.masteryDate,
-        masteredAt: program?.masteredAt,
-        maintenanceDate: programStatus === "mastered" ? program?.maintenanceDate : ""
-      })
-        || firstChangeDate(planChangeLog, (change) => (
-          change?.type === "program-status-changed"
-          && change?.toStatus === "mastered"
-          && sanitizeText(change.programId) === sanitizeText(program?.id)
-        ))
-    };
-    const goalKey = skillAcquisitionGoalIdentity(programEntry);
-    goalMap.set(goalKey, programEntry);
-    (program?.targets || []).forEach((target) => {
-      const targetStatus = normalizeSkillStatus(target?.status || "active");
-      const masteredDate = targetStatus === "mastered" ? explicitMasteryDate(target) || firstChangeDate(planChangeLog, change =>
-        change?.type === "target-status-changed" && change.toStatus === "mastered"
-        && change.programId === program.id && change.targetId === target.id) : "";
-      const targetEntry = {
-        targetId: sanitizeText(target?.id),
-        targetName: sanitizeText(target?.name),
-        programId: sanitizeText(program?.id),
-        programName: sanitizeText(program?.name),
-        domain: sanitizeText(program?.domain || "General"),
-        objective: sanitizeText(program?.objective),
-        status: targetStatus,
-        masteredDate
-      };
-      const periodDate = targetStatus === "mastered" ? masteredDate : explicitMasteryDate({
-        masteredDate: target.masteredDate, masteryDate: target.masteryDate, masteredAt: target.masteredAt
-      });
-      if (isDateInRange(periodDate, startDate, endDate)) {
-        periodTargets.set(skillAcquisitionTargetIdentity(targetEntry), {...targetEntry, masteredDate: periodDate});
-      }
-      targetStatusMap[targetStatus]?.set(skillAcquisitionTargetIdentity(targetEntry), targetEntry);
-    });
-  });
-
-  (planChangeLog || [])
-    .filter((change) => (
-      change?.type === "program-status-changed"
-      && change?.toStatus === "mastered"
-      && isDateInRange(change?.date, startDate, endDate)
-    ))
-    .forEach((change) => {
-      const entry = {
-        programId: sanitizeText(change.programId),
-        goalId: sanitizeText(change.programId),
-        programName: sanitizeText(change.programName),
-        goalName: sanitizeText(change.programName),
-        domain: sanitizeText(change.domain || "General"),
-        objective: sanitizeText(change.objective),
-        masteredDate: sanitizeText(change.date),
-        status: "mastered",
-        assumption: ""
-      };
-      goalChangeMap.set(skillAcquisitionGoalIdentity(entry), entry);
-    });
-
+  // Index once. A status change for a target is never a program mastery event.
+  const programsById = new Map();
+  const targetsById = new Map();
+  function recordDecision(map, key, change) {
+    const date = normalizeDateOnly(change.date);
+    if (!key || !date) return;
+    if (!map.has(key)) map.set(key, {});
+    const history = map.get(key);
+    if (normalizeSkillStatus(change.toStatus) === "mastered" && (!history.mastery || date < history.mastery.date)) {
+      history.mastery = { ...change, date };
+    }
+    if (date <= endDate && (!history.last || date >= history.last.date)) history.last = { ...change, date };
+    if (date > endDate && (!history.next || date < history.next.date)) history.next = { ...change, date };
+  }
   for (const change of planChangeLog || []) {
-    if (change?.type !== "target-status-changed" || change.toStatus !== "mastered" ||
-        !change.programId || !change.targetId || !isDateInRange(change.date, startDate, endDate)) continue;
-    const key = skillAcquisitionTargetIdentity(change);
-    const target = targetStatusMap.mastered.get(key) || targetStatusMap.active.get(key) || targetStatusMap.paused.get(key);
-    if (!periodTargets.has(key)) periodTargets.set(key, { domain: "General", programName: "", targetName: "", ...(target || change), masteredDate: normalizeDateOnly(change.date) });
+    if (change?.type === "program-status-changed") recordDecision(programsById, skillAcquisitionGoalIdentity(change), change);
+    if (change?.type === "target-status-changed" && change.programId && change.targetId) {
+      recordDecision(targetsById, skillAcquisitionTargetIdentity(change), change);
+    }
+  }
+
+  function statusAtEnd(item, history) {
+    if (addressed && history?.next) return normalizeSkillStatus(history.next.fromStatus || history.last?.toStatus || item.status);
+    return normalizeSkillStatus(item.status);
+  }
+  function decisionDate(item, history) {
+    // A generic status timestamp is only evidence on an explicitly mastered record.
+    const explicit = explicitMasteryDate({ masteredDate: item.masteredDate, masteryDate: item.masteryDate,
+      masteredAt: item.masteredAt, maintenanceDate: item.maintenanceDate });
+    const first = [explicit, history?.mastery?.date].filter(Boolean).sort()[0];
+    return first || (normalizeSkillStatus(item.status) === "mastered" ? explicitMasteryDate(item) : "");
+  }
+
+  for (const program of programs || []) {
+    const goal = {
+      programId: sanitizeText(program.id), goalId: sanitizeText(program.id),
+      programName: sanitizeText(program.name), goalName: sanitizeText(program.name),
+      domain: normalizeDomainName(program.domain), objective: sanitizeText(program.objective)
+    };
+    const key = skillAcquisitionGoalIdentity(goal);
+    const history = programsById.get(key);
+    goal.status = statusAtEnd(program, history);
+    goal.masteredDate = decisionDate(program, history);
+    goalMap.set(key, goal);
+    if (isDateInRange(goal.masteredDate, startDate, endDate)) goalChangeMap.set(key, goal);
+
+    for (const target of program.targets || []) {
+      const entry = { targetId: sanitizeText(target.id), targetName: sanitizeText(target.name),
+        programId: goal.programId, programName: goal.programName, domain: goal.domain, objective: goal.objective };
+      const id = skillAcquisitionTargetIdentity(entry);
+      const changes = targetsById.get(id);
+      entry.status = statusAtEnd(target, changes);
+      const date = decisionDate(target, changes);
+      entry.masteredDate = entry.status === "mastered" ? date : "";
+      if (isDateInRange(date, startDate, endDate)) periodTargets.set(id, { ...entry, masteredDate: date });
+      for (const map of Object.values(targetStatusMap)) map.delete(id);
+      targetStatusMap[entry.status].set(id, entry);
+    }
+  }
+
+  // Retain dated decisions for archived items; prefer the captured plan's domain and names.
+  for (const [id, {mastery}] of programsById) {
+    if (goalMap.has(id) || !mastery || !isDateInRange(mastery.date, startDate, endDate)) continue;
+    goalChangeMap.set(id, { ...mastery, domain: normalizeDomainName(mastery.domain),
+      programName: sanitizeText(mastery.programName), masteredDate: mastery.date, status: "mastered" });
+  }
+  for (const [id, {mastery}] of targetsById) {
+    if (!mastery || !isDateInRange(mastery.date, startDate, endDate)
+      || Object.values(targetStatusMap).some(map => map.has(id))) continue;
+    const program = goalMap.get(mastery.programId);
+    periodTargets.set(id, { ...mastery, domain: program?.domain || normalizeDomainName(mastery.domain),
+      programName: program?.programName || sanitizeText(mastery.programName),
+      targetName: sanitizeText(mastery.targetName), masteredDate: mastery.date });
+  }
+
+  if (addressed) {
+    // Documented mastery is itself clinical work, even without a scored trial that day.
+    const programIds = new Set([...addressed.programs, ...goalChangeMap.keys()]);
+    for (const target of periodTargets.values()) programIds.add(target.programId);
+    // A recorded visit can outlive its catalog entry. Keep the denominator
+    // without assigning a status or guessing a replacement clinical domain.
+    for (const programId of programIds) {
+      if (goalMap.has(programId) || goalChangeMap.has(programId)) continue;
+      const prior = programsById.get(programId)?.last;
+      goalMap.set(programId, { programId, domain: prior?.domain || "Domain unavailable" });
+    }
+    for (const key of addressed.targets) {
+      if (periodTargets.has(key) || Object.values(targetStatusMap).some(map => map.has(key))) continue;
+      const [programId, targetId] = JSON.parse(key);
+      const program = goalMap.get(programId) || goalChangeMap.get(programId);
+      historicalTargets.push({ programId, targetId, domain: program?.domain || "Domain unavailable" });
+    }
+    for (const [key] of goalMap) if (!programIds.has(key)) goalMap.delete(key);
+    for (const map of Object.values(targetStatusMap)) {
+      for (const key of map.keys()) if (!addressed.targets.has(key) && !periodTargets.has(key)) map.delete(key);
+    }
+    // Achievements take precedence over later reopening in mutually exclusive period counts.
+    for (const key of periodTargets.keys()) {
+      targetStatusMap.active.delete(key);
+      targetStatusMap.paused.delete(key);
+    }
   }
 
   const masteredTargets = [...targetStatusMap.mastered.values()]
     .sort((a, b) => a.domain.localeCompare(b.domain) || a.programName.localeCompare(b.programName) || a.targetName.localeCompare(b.targetName));
   const masteredTargetsDuringPeriod = [...periodTargets.values()]
     .sort((a, b) => (a.masteredDate || "").localeCompare(b.masteredDate || "") || a.domain.localeCompare(b.domain) || a.programName.localeCompare(b.programName) || a.targetName.localeCompare(b.targetName));
-
-  goalMap.forEach((goal, key) => {
-    if (goalChangeMap.has(key)) return;
-    if (isDateInRange(goal.masteredDate, startDate, endDate)) {
-      goalChangeMap.set(key, goal);
-    }
-  });
 
   const masteredGoalsDuringPeriod = [...goalChangeMap.values()]
     .filter((goal) => isDateInRange(goal.masteredDate, startDate, endDate))
@@ -388,6 +399,7 @@ export function summarizeSkillAcquisitionReport({
   const activeTargets = [...targetStatusMap.active.values()].sort((a, b) => a.domain.localeCompare(b.domain) || a.programName.localeCompare(b.programName) || a.targetName.localeCompare(b.targetName));
   const domainBreakdown = buildSkillDomainBreakdown({
     goals: [...goalMap.values()],
+    addressedTargets: addressed ? [...masteredTargets, ...historicalTargets] : null,
     masteredGoalsDuringPeriod,
     activeTargets,
     onHoldTargets,
@@ -402,6 +414,7 @@ export function summarizeSkillAcquisitionReport({
     onHoldTargets,
     activeTargets,
     domainBreakdown,
+    periodScoped: Boolean(addressed),
     debug: {
       masteredTargetsCount: masteredTargets.length,
       masteredTargetIds: masteredTargets.map((target) => target.targetId),
@@ -420,7 +433,8 @@ export function summarizeSkillAcquisitionReport({
       masteredTargets: masteredTargetsDuringPeriod.length,
       onHoldTargets: onHoldTargets.length,
       activeTargets: activeTargets.length,
-      totalTargets: new Set([...periodTargets.keys(), ...targetStatusMap.paused.keys(), ...targetStatusMap.active.keys()]).size
+      totalTargets: addressed ? domainBreakdown.reduce((sum,row) => sum + row.totalTargets, 0)
+        : new Set([...periodTargets.keys(), ...targetStatusMap.paused.keys(), ...targetStatusMap.active.keys()]).size
     }
   };
 }
@@ -433,88 +447,52 @@ function skillDomainIdentity(value = "") {
   return normalizeDomainName(value).toLowerCase();
 }
 
-function toRoundedPercent(numerator = 0, denominator = 0) {
+function toRoundedPercent(numerator, denominator, detailed) {
   if (!denominator) return "0%";
-  return `${Math.round((Number(numerator || 0) / Number(denominator || 0)) * 100)}%`;
+  return (100 * numerator / denominator).toFixed(detailed ? 1 : 0) + "%";
 }
 
-function buildSkillDomainBreakdown({
-  goals = [],
-  masteredGoalsDuringPeriod = [],
-  activeTargets = [],
-  onHoldTargets = [],
-  masteredTargetsDuringPeriod = []
-} = {}) {
-  const domainMap = new Map();
-  const ensureDomain = (domain) => {
-    const key = skillDomainIdentity(domain);
-    if (!domainMap.has(key)) {
-      domainMap.set(key, {
-        domain: normalizeDomainName(domain),
-        activeGoalIds: new Set(),
-        masteredGoalIds: new Set(),
-        onHoldGoalIds: new Set(),
-        activeTargetIds: new Set(),
-        masteredTargetIds: new Set(),
-        onHoldTargetIds: new Set()
-      });
+function buildSkillDomainBreakdown({ goals, masteredGoalsDuringPeriod, activeTargets, onHoldTargets,
+  masteredTargetsDuringPeriod, addressedTargets }) {
+  const domains = new Map();
+  function domain(item) {
+    const key = skillDomainIdentity(item.domain);
+    if (!domains.has(key)) domains.set(key, {
+      domain: normalizeDomainName(item.domain), activeGoals: 0, masteredGoals: 0, onHoldGoals: 0,
+      activeTargets: 0, masteredTargets: 0, onHoldTargets: 0, programs: new Set(), targets: new Set()
+    });
+    return domains.get(key);
+  }
+  const achieved = new Set(masteredGoalsDuringPeriod.map(skillAcquisitionGoalIdentity));
+  for (const goal of goals) {
+    const row = domain(goal);
+    const key = skillAcquisitionGoalIdentity(goal);
+    row.programs.add(key);
+    if (achieved.has(key)) continue;
+    if (goal.status === "active") row.activeGoals++;
+    if (goal.status === "paused") row.onHoldGoals++;
+  }
+  for (const goal of masteredGoalsDuringPeriod) {
+    const row = domain(goal);
+    row.programs.add(skillAcquisitionGoalIdentity(goal));
+    row.masteredGoals++;
+  }
+  for (const [items, column] of [[activeTargets, "activeTargets"], [onHoldTargets, "onHoldTargets"],
+    [masteredTargetsDuringPeriod, "masteredTargets"]]) {
+    for (const target of items) {
+      const row = domain(target);
+      row.targets.add(skillAcquisitionTargetIdentity(target));
+      row[column]++;
     }
-    return domainMap.get(key);
-  };
-
-  (goals || []).forEach((goal) => {
-    const bucket = ensureDomain(goal.domain);
-    const goalId = skillAcquisitionGoalIdentity(goal);
-    if (!goalId) return;
-    if (goal.status === "paused") bucket.onHoldGoalIds.add(goalId);
-    else if (goal.status === "active") bucket.activeGoalIds.add(goalId);
-  });
-
-  (masteredGoalsDuringPeriod || []).forEach((goal) => {
-    const bucket = ensureDomain(goal.domain);
-    const goalId = skillAcquisitionGoalIdentity(goal);
-    if (goalId) bucket.masteredGoalIds.add(goalId);
-  });
-
-  (activeTargets || []).forEach((target) => {
-    const bucket = ensureDomain(target.domain);
-    const targetId = skillAcquisitionTargetIdentity(target);
-    if (targetId) bucket.activeTargetIds.add(targetId);
-  });
-
-  (onHoldTargets || []).forEach((target) => {
-    const bucket = ensureDomain(target.domain);
-    const targetId = skillAcquisitionTargetIdentity(target);
-    if (targetId) bucket.onHoldTargetIds.add(targetId);
-  });
-
-  (masteredTargetsDuringPeriod || []).forEach((target) => {
-    const bucket = ensureDomain(target.domain);
-    const targetId = skillAcquisitionTargetIdentity(target);
-    if (targetId) bucket.masteredTargetIds.add(targetId);
-  });
-
-  return [...domainMap.values()]
-    .map((entry) => {
-      const activeGoals = entry.activeGoalIds.size;
-      const masteredGoals = entry.masteredGoalIds.size;
-      const onHoldGoals = entry.onHoldGoalIds.size;
-      const activeTargetCount = entry.activeTargetIds.size;
-      const masteredTargetCount = entry.masteredTargetIds.size;
-      const onHoldTargetCount = entry.onHoldTargetIds.size;
-      return {
-        domain: entry.domain,
-        activeGoals,
-        masteredGoals,
-        onHoldGoals,
-        percentGoalsMastered: toRoundedPercent(masteredGoals, activeGoals + masteredGoals + onHoldGoals),
-        activeTargets: activeTargetCount,
-        masteredTargets: masteredTargetCount,
-        onHoldTargets: onHoldTargetCount,
-        percentTargetsMastered: toRoundedPercent(masteredTargetCount, new Set([...entry.activeTargetIds,...entry.masteredTargetIds,...entry.onHoldTargetIds]).size)
-      };
-    })
-    .sort((a, b) => a.domain.localeCompare(b.domain));
+  }
+  // Previously mastered and undated items with measured work remain in the denominator.
+  for (const target of addressedTargets || []) domain(target).targets.add(skillAcquisitionTargetIdentity(target));
+  return [...domains.values()].map(({ programs, targets, ...row }) => ({
+    ...row,
+    ...(addressedTargets ? { totalGoals: programs.size, totalTargets: targets.size } : {}),
+    percentGoalsMastered: toRoundedPercent(row.masteredGoals, programs.size, !!addressedTargets),
+    percentTargetsMastered: toRoundedPercent(row.masteredTargets, targets.size, !!addressedTargets)
+  })).sort((a, b) => a.domain.localeCompare(b.domain));
 }
 
 function skillGoalLabel(goal = {}) {
@@ -565,7 +543,7 @@ export function buildEditableSkillAcquisitionSummary(model = {}) {
     lines.push(`Mastery date unavailable for ${model.undatedMasteredGoals || 0} goal(s) and ${undatedTargets} target(s). These decisions cannot be attributed to this authorization period.`);
   }
 
-  if (domainBreakdown.length) {
+  if (domainBreakdown.length && !model.periodScoped) {
     lines.push(
       "",
       "Domain Breakdown:",

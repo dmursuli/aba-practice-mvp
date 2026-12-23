@@ -9875,7 +9875,7 @@ async function handleReportFormChange(event) {
     const kind = checkbox.closest("[data-graph-choices]").dataset.graphChoices;
     const sessions = filteredReportSessions().slice().reverse();
     for (const spec of reportChartSpecs()) {
-      if (spec.kind !== kind && !(kind === "behavior-details" && spec.kind === "behavior-overview")) continue;
+      if (spec.kind !== kind) continue;
       const container = reportPreview.querySelector(spec.selector);
       if (!container) continue;
       container.dataset.reportChartRendered = "false";
@@ -10012,9 +10012,17 @@ function reportContextDisclosure() {
   return reportSnapshotDisclosure(reportClinicalContext(), hasMeaningfulFunderReportDraft(currentClient()?.profile?.funderReport || {}));
 }
 
+function reportPlanPrograms() {
+  const programs = clientPrograms();
+  if (programs.every(program => program.domain)) return programs;
+  // Mirror groupedProgramsByDomain without changing the underlying plan.
+  const fallback = clientDomains()[0];
+  return programs.map(program => program.domain ? program : { ...program, domain: fallback });
+}
+
 function captureReportClinicalSnapshot() {
   const client = currentClient();
-  const programs = clientPrograms();
+  const programs = reportPlanPrograms();
   const keys = new Set(reportGraphPreferenceKeys());
   currentParentTrainingGoals().forEach(({ goalName }) => keys.add(graphTrendKey("parent", parentTrainingGoalKey({ goalName }))));
   buildParentTrainingChartModels(filteredReportSessions()).forEach(chart => keys.add(graphTrendKey("parent", chart.goalKey)));
@@ -10237,13 +10245,43 @@ function syncProgressSummaryField(force = false, counts) {
   setGeneratedReportField("progressSummary", buildReportProgressSummary(counts), force);
 }
 
-function skillAcquisitionReportModel(startDate, endDate, context = reportClinicalContext()) {
-  return summarizeSkillAcquisitionReport({
-    programs: context?.programs || clientPrograms(),
+function skillAcquisitionReportModel(startDate, endDate, context = reportClinicalContext(), sessions = filteredReportSessions(startDate, endDate)) {
+  const addressed = { programs: new Set(), targets: new Set() };
+  const measuredCount = reportTargetCount(sessions, context, addressed);
+  const model = summarizeSkillAcquisitionReport({
+    addressed,
+    programs: context?.programs || reportPlanPrograms(),
     planChangeLog: context?.planChangeLog || currentClient()?.planChangeLog || [],
     startDate,
     endDate
   });
+  return { ...model, measuredCount };
+}
+
+function renderSkillDomainSummary(model) {
+  function table(title, unit) {
+    const columns = ["total", "mastered", "active", "onHold"].map(key => key + unit);
+    const rows = model.domainBreakdown.filter(row => row[columns[0]] > 0);
+    if (!rows.length) return `<h4>${title}</h4><p>No ${title.toLowerCase()} addressed during this period.</p>`;
+    const totals = [0, 0, 0, 0];
+    function cells([total, mastered, active, paused], percentage = (100 * mastered / total).toFixed(1) + "%") {
+      return `<td>${total}</td><td>${mastered}</td><td>${active}</td><td>${paused}</td><td>${percentage}</td>`;
+    }
+    return `<div class="report-table-wrap">
+      <table class="fade-plan-table report-breakdown-table" data-domain-mastery="${unit}">
+        <caption><strong>${title} by clinical domain</strong></caption>
+        <thead><tr><th scope="col">Domain</th><th scope="col">Addressed</th><th scope="col">Mastered this period</th><th scope="col">Active</th><th scope="col">On hold</th><th scope="col">% mastered</th></tr></thead>
+        <tbody>${rows.map(row => {
+          const counts = columns.map(key => row[key]);
+          counts.forEach((count, i) => totals[i] += count);
+          return `<tr><th scope="row">${escapeHtml(row.domain)}</th>${cells(counts, row["percent" + unit + "Mastered"])}</tr>`;
+        }).join("")}</tbody>
+        <tfoot><tr><th scope="row">All domains</th>${cells(totals)}</tr></tfoot>
+      </table>
+    </div>`;
+  }
+  return `${table("Programs", "Goals")}${table("Targets", "Targets")}
+    <p class="muted">Addressed includes measured observations and documented mastery decisions in the selected period. Each item counts once. Mastery this period takes precedence over reopening. Items with data but no current status, prior mastery or undated mastery can appear in the total without appearing in a status column.</p>`;
 }
 
 function syncSkillAcquisitionSummaryField(force = false) {
@@ -10256,9 +10294,10 @@ function buildFunderReportPreviewMarkup() {
   const client = currentClient();
   const context = reportClinicalContext();
   const fallback = (key, build) => context ? context.defaults[key] : build();
-  const sessions = filteredReportSessions().slice().reverse();
+  const sessions = filteredReportSessions();
   const counts = currentReportSessionCounts();
   const values = new FormData(reportForm);
+  const skills = skillAcquisitionReportModel(values.get("startDate"), values.get("endDate"), context, sessions);
   return `
     <section class="report-document">
       <p class="muted">${escapeHtml(reportContextDisclosure())}</p>
@@ -10270,7 +10309,7 @@ function buildFunderReportPreviewMarkup() {
       <div class="report-stat-grid">
         <div><strong>${counts.reviewed}</strong><span>Sessions reviewed</span></div>
         <div><strong>${counts.completed}</strong><span>Sessions completed</span></div>
-        <div><strong>${reportTargetCount(sessions, context)}</strong><span>Targets with data</span></div>
+        <div><strong>${skills.measuredCount}</strong><span>Targets with data</span></div>
       </div>
       <p>The review includes distinct dated clinical records, including eligible historical imports. ${completedSessionDisclosure}</p>
       <section>
@@ -10313,7 +10352,6 @@ function buildFunderReportPreviewMarkup() {
       <section>
         <h3>Behavior Reduction</h3>
         <p>Behavioral levels are reported across consecutive six-month periods to evaluate longitudinal treatment outcomes. Current levels of responding are calculated using the most recent four weeks of treatment data to characterize the client's current clinical presentation.</p>
-        <div id="report-behavior-overview" class="chart-zone" data-report-lazy-chart="behavior-overview"></div>
         <div id="report-behavior-charts" class="chart-zone" data-report-lazy-chart="behavior-details"></div>
       </section>
       <section>
@@ -10335,7 +10373,8 @@ function buildFunderReportPreviewMarkup() {
       </section>
       <section>
         <h3>Skill Acquisition Goal and Target Summary</h3>
-        ${renderParentTrainingProgressSummary(values.get("skillAcquisitionSummary") || buildEditableSkillAcquisitionSummary(skillAcquisitionReportModel(values.get("startDate"), values.get("endDate"))))}
+        ${renderSkillDomainSummary(skills)}
+        ${renderParentTrainingProgressSummary(values.get("skillAcquisitionSummary") || buildEditableSkillAcquisitionSummary(skills))}
       </section>
       <section>
         <h3>Parent Training</h3>
@@ -13503,16 +13542,24 @@ function filteredReportSessions(startDate = reportForm.elements.startDate.value,
   return reportSessionRecords(currentSessions(), state.activeClientId, startDate, endDate);
 }
 
-function reportTargetCount(sessions, context = null) {
+function reportTargetCount(sessions, context = null, addressed = null) {
   const programs = context?.programs || clientPrograms();
   const dates = skillIntroductionDates(programs, context?.planChangeLog || currentClient()?.planChangeLog);
-  const measured = new Set();
+  const measured = addressed?.targets || new Set();
   for (const session of sessions) {
+    if (session.cancelled || session.canceled || session.cancelledAt || session.canceledAt ||
+      [session.status, session.sessionStatus, session.noteStatus].some(status => /^cancell?ed$/i.test(String(status).trim()))) continue;
+    // Older sessions may store a program score without an individual target.
+    if (addressed) for (const entry of session.programs || []) {
+      if (entry.programId && !entry.targets?.length && !isActualTargetEntry(entry)
+        && skillObservationValue(entry, undefined, session) !== null) addressed.programs.add(entry.programId);
+    }
     for (const target of readSessionTargetEntries(session, { includeRepeated: true, programs })) {
       if (!target.programId || !isActualTargetEntry(target)) continue;
       const key = JSON.stringify([target.programId, target.targetId]);
       if (session.date < dates.get(key) || skillObservationValue(target, undefined, session) === null) continue;
       measured.add(key);
+      addressed?.programs.add(target.programId);
     }
   }
   return measured.size;
@@ -13690,7 +13737,6 @@ function parentTrainingSessionsForRange(startDate, endDate) {
 
 function reportChartSpecs() {
   return [
-    { selector: "#report-behavior-overview", kind: "behavior-overview", label: "Behavior observations" },
     { selector: "#report-behavior-charts", kind: "behavior-details", label: "Behavior detail graphs" },
     { selector: "#report-skill-charts", kind: "skills", label: "Skill acquisition graphs" },
     { selector: "#report-parent-training-charts", kind: "parent-training", label: "Parent training graphs" }
@@ -13705,6 +13751,7 @@ function drawFunderReportCharts(sessions, { force = false } = {}) {
   reportChartSpecs().forEach((spec) => {
     const container = reportPreview.querySelector(spec.selector);
     if (!container) return;
+    if (force && container.dataset.reportChartRendered === "true") return;
     container.dataset.reportChartKind = spec.kind;
     container.dataset.reportChartRendered = "false";
     if (renderImmediately) {
@@ -13762,10 +13809,15 @@ function renderReportChartSection(container, sessions, kind, context = null) {
   }
   if (kind === "skills") {
     drawSkillChartSet(sessions, container, "report-program-chart", true, context);
-  } else if (kind === "behavior-overview") {
-    renderReportBehaviorOverviewChart(container, sessions, context, history);
   } else if (kind === "behavior-details") {
     const allBehaviorSeries = behaviorChartSeries(history, context?.behaviors);
+    // Preserve overview annotations visually without assigning a combined
+    // treatment boundary to every individual behavior.
+    const overview = context ? snapshotPhaseConfig(context, "behavior:overview") : graphPhaseConfig("behavior:overview");
+    const overviewMarkers = [...overview.phaseMarkers, overview.treatmentPhaseLine]
+      .filter(line => line?.date && !line.hidden && !line.deleted)
+      .map(line => ({ id: line.id, date: line.date, lineStyle: line.lineStyle, note: line.note,
+        label: "Overview · " + (line.label || "Phase change"), phaseType: "environmentalChange" }));
     drawBehaviorChartSet(sessions, container, "report-behavior-chart", {
       range: {
         startDate: entireHistory ? "" : period[0],
@@ -13774,6 +13826,7 @@ function renderReportChartSection(container, sessions, kind, context = null) {
       },
       allSeries: allBehaviorSeries,
       reportFrequencyLevels: true,
+      overviewMarkers,
       behaviorPhaseEnd: period[1],
       context,
       visibleBehaviorIds: (context?.behaviors || clientBehaviors()).map((behavior) => behavior.id)
@@ -13827,44 +13880,6 @@ function renderReportBehaviorLevels(container, history, end) {
         </table>
         <p>${escapeHtml(behaviorNarrative(name, rows))}</p>
       </div>`);
-  }
-}
-
-function renderReportBehaviorOverviewChart(container, sessions, context = null, history = sessions) {
-  container.innerHTML = `
-    <article class="chart-panel">
-      <h4>Behavior observations</h4>
-      <canvas id="report-behavior-chart" width="760" height="320"></canvas>
-    </article>
-  `;
-  const behaviorCanvas = container.querySelector("#report-behavior-chart");
-  if (!behaviorCanvas) return;
-  const behaviorSeries = behaviorChartSeries(sessions, context?.behaviors);
-  const allBehaviorSeries = behaviorChartSeries(history, context?.behaviors);
-  const behaviorOverviewGraphKey = graphTrendKey("behavior", "overview");
-  const behaviorOverviewPhaseConfig = context ? snapshotPhaseConfig(context, behaviorOverviewGraphKey) : graphPhaseConfig(behaviorOverviewGraphKey, behaviorSeries);
-  drawBehaviorMeasurementChart(behaviorCanvas, behaviorSeries, {
-    yStep: 1,
-    yLabel: "frequency",
-    emptyMessage: "No behavior data in this report range",
-    phaseMarkers: behaviorOverviewPhaseConfig.phaseMarkers,
-    treatmentPhaseLine: behaviorOverviewPhaseConfig.treatmentPhaseLine,
-    behaviorPhases: new Map(behaviorSeries.map(item => {
-      const key = graphTrendKey("behavior", item.meta.behaviorId);
-      return [item.meta.behaviorId, behaviorPhaseRecords(context ? snapshotPhaseConfig(context, key) : graphPhaseConfig(key), reportForm.elements.endDate?.value)];
-    })),
-    graphType: "behavior",
-    showTrendLine: trendLineEnabled(behaviorOverviewGraphKey),
-    showPointMarkers: true,
-    suppressAutoTreatmentBoundary: anySeriesDataBeforeRange(allBehaviorSeries, reportForm.elements.startDate.value)
-  });
-  behaviorCanvas.parentElement?.classList.remove("is-scrollable");
-  const behaviorPanel = behaviorCanvas.closest(".chart-panel");
-  if (behaviorPanel) {
-    behaviorPanel.querySelector(".graph-phase-line-panel")?.remove();
-    behaviorPanel.insertAdjacentHTML("beforeend", renderCustomPhaseLineManager(behaviorOverviewGraphKey, behaviorSeries, {
-      readOnly: true, phaseConfig: context ? behaviorOverviewPhaseConfig : null
-    }));
   }
 }
 
@@ -14656,6 +14671,7 @@ function drawSkillChartSet(sessions, container, chartAttribute, includeProgramIn
     const phaseConfig = context ? snapshotPhaseConfig(context, graphKey) : graphPhaseConfig(graphKey, chart.series, masteryMarkersForProgram(chart.program.id));
     const chartSettings = skillChartSettings(chart);
     drawLineChart(panel.querySelector("canvas"), chart.series, {
+      showReportValues: includeProgramInfo,
       ...chartSettings,
       phaseMarkers: phaseConfig.phaseMarkers,
       treatmentPhaseLine: phaseConfig.treatmentPhaseLine,
@@ -14751,6 +14767,8 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
     const phaseConfig = context ? snapshotPhaseConfig(context, graphKey) : graphPhaseConfig(graphKey, chart.series);
     const gate = drawBehaviorMeasurementChart(container.querySelector(`[data-${chartAttribute}="${index}"]`), chart.series, {
       behaviorPhaseEnd: options.behaviorPhaseEnd,
+      showReportValues: isReportChart,
+      overviewMarkers: options.overviewMarkers,
       layoutMode: options.layoutMode,
       yStep: 1,
       yLabel: "frequency",
@@ -14836,6 +14854,7 @@ function drawParentTrainingChartSet(sessions, container, chartAttribute, options
     const phaseConfig = { ...config, phaseMarkers: config.phaseMarkers.filter(record =>
       !record.parentGoalName || record.parentGoalName === chart.goalName) };
     drawLineChart(container.querySelector(`[data-${chartAttribute}="${index}"]`), chart.series, {
+      showReportValues: isReadOnly,
       layoutMode: options.layoutMode,
       maxY: 100,
       yStep: 10,

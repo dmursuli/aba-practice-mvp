@@ -124,11 +124,12 @@ test('funder report graphs are lazy-rendered for screen view and force-rendered 
   const drawBlock = sourceBlock('drawFunderReportCharts');
   const prepBlock = asyncSourceBlock('prepareFunderReportForExport');
 
-  assert.match(markupBlock, /data-report-lazy-chart="behavior-overview"/);
+  assert.doesNotMatch(markupBlock, /data-report-lazy-chart="behavior-overview"/);
+  assert.match(markupBlock, /data-report-lazy-chart="behavior-details"/);
   assert.match(markupBlock, /data-report-lazy-chart="skills"/);
   assert.match(markupBlock, /data-report-lazy-chart="parent-training"/);
   assert.match(drawBlock, /new IntersectionObserver/);
-  assert.match(drawBlock, /renderReportChartSection\(container, sessions, spec\.kind\)/);
+  assert.match(drawBlock, /renderReportChartSection\(container, sessions, spec\.kind, context\)/);
   assert.match(prepBlock, /drawFunderReportCharts\(filteredReportSessions\(\)\.slice\(\)\.reverse\(\), \{ force: true \}\)/);
 });
 

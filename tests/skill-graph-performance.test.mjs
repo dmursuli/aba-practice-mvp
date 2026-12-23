@@ -198,8 +198,11 @@ test('Funder Report shares one period index, isolates measurement edits and expo
   assert.equal(preview.draws,36);
   assert.equal(result.equivalent,true);
   assert.equal(result.sameExport,true);
-  assert.equal(result.initial.reads,result.period);
-  assert.equal(result.forced.reads,result.period);
+  // Export reuses the rendered preview, including its measurement selection.
+  assert.equal(result.initial.reads,0);
+  assert.equal(result.forced.reads,0);
+  assert.equal(result.initial.draws,0);
+  assert.equal(result.forced.draws,0);
   assert.equal(result.change.reads,0);
   assert.equal(result.change.draws,1);
   assert.equal(result.sameCanvas,true);

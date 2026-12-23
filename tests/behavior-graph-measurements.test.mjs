@@ -102,7 +102,7 @@ async function fixture(t) {
   await page.route('**/*',route=>route.abort());
   await page.setContent(`<style>${read('styles.css')}</style><div class="graphs-shell"><div id="charts"></div><div id="overview"></div></div>`);
   const modules=['report-snapshot.js','graph-values.js','charts.js','behavior-graph-measurements.js'].map(file=>read(file).replace(/^import .*;$/gm,'')).join('\n');
-  const names=['behaviorChartSeries','buildBehaviorChart','drawBehaviorChartSet','renderReportBehaviorOverviewChart','renderBehaviorGraphLegendMarkup','renderGraphLegendMarkup','renderGraphAnalysisMarkup','renderReportGraphAnalysisMarkup','renderGraphMetricCell','formatAnalysisMetric'];
+  const names=['behaviorChartSeries','buildBehaviorChart','drawBehaviorChartSet','renderBehaviorGraphLegendMarkup','renderGraphLegendMarkup','renderGraphAnalysisMarkup','renderReportGraphAnalysisMarkup','renderGraphMetricCell','formatAnalysisMetric'];
   await page.addScriptTag({type:'module',content:modules+`
     const state={graphAnalysisRenderToken:0,behaviorGraphAnalyzeAllData:false,behaviorGraphShowPoints:true};
     const reportForm={elements:{startDate:{value:''}}};
@@ -122,17 +122,24 @@ async function fixture(t) {
     const buildCompactGraphAnalysisSentence=entry=>entry.interpretation;
     const escapeHtml=value=>String(value).replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;');
     ${names.map(extract).join('\n')}
+    // Exercise the standalone Graph view's mixed-unit overview separately.
+    function drawOverview(records,context) {
+      const host=document.querySelector('#overview');
+      host.innerHTML='<canvas></canvas>';
+      const config=context?snapshotPhaseConfig(context,'behavior:overview'):graphPhaseConfig();
+      drawBehaviorMeasurementChart(host.firstChild,behaviorChartSeries(records,context?.behaviors),{graphType:"behavior",...config});
+    }
     window.render=(records,allRecords=null)=>{
       sessions=records; state.behaviorGraphAnalyzeAllData=Boolean(allRecords);
       const allSeries=allRecords ? behaviorChartSeries(allRecords) : behaviorChartSeries(records);
       drawBehaviorChartSet(records,document.querySelector('#charts'),'behavior-test',{layoutMode:'graphs',allSeries});
-      renderReportBehaviorOverviewChart(document.querySelector('#overview'),records);
+      drawOverview(records);
     };
     window.renderSnapshot=records=>{
       sessions=records;
       const context=sanitizeClinicalSnapshot({version:1,behaviors:[{id:'b',name:'Captured retired behavior',status:'inactive'}],phases:{'behavior:b':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]},'behavior:overview':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]}}});
       drawBehaviorChartSet(records,document.querySelector('#charts'),'report-behavior-test',{context,visibleBehaviorIds:['b']});
-      renderReportBehaviorOverviewChart(document.querySelector('#overview'),records,context);
+      drawOverview(records,context);
     };
     window.drawSafety=drawBehaviorMeasurementChart;
   `});
@@ -181,7 +188,7 @@ test('overview separates different homogeneous behaviors; Analyze all data is ga
 });
 
 test('every behavior canvas and analysis entry point uses the gate',()=>{
-  for(const name of ['openBehaviorGraphModal','renderCharts','drawBehaviorChartSet','renderReportBehaviorOverviewChart']) {
+  for(const name of ['openBehaviorGraphModal','renderCharts','drawBehaviorChartSet']) {
     assert.match(extract(name),/drawBehaviorMeasurementChart\(/);
   }
   for(const name of ['openBehaviorGraphModal','renderCharts','drawBehaviorChartSet']) assert.match(extract(name),/buildBehaviorMeasurementAnalysis\(/);

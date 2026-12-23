@@ -46,6 +46,9 @@ test("funder preview and exports retain separate clinical series and omit pooled
   ]]));
   // One graph has a setting annotation but no clinical phase boundary.
   client.profile.graphPhaseLines["behavior:b1"].shift();
+  client.profile.graphPhaseLines["behavior:overview"]=[
+    {id:"shared-note",date:day(2),phaseType:"environmental",label:"Room change",source:"user"}
+  ];
   sessions[0].behaviors[1].phase = "intervention"; // Ambiguous legacy import.
   Object.assign(sessions[1].behaviors[1], {phase:"intervention", phaseDocumented:true});
   // An unmeasured row can precede a real zero for the same target.
@@ -85,6 +88,13 @@ test("funder preview and exports retain separate clinical series and omit pooled
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await page.addInitScript(() => {
+    const stroke = CanvasRenderingContext2D.prototype.strokeText;
+    CanvasRenderingContext2D.prototype.strokeText = function(label,...args) {
+      (this.canvas.pointLabels ??= []).push(String(label));
+      return stroke.call(this,label,...args);
+    };
+  });
   const login = await page.request.post(url + "/api/auth/login", { data: { username: "bcba", password: "bcba123" } });
   assert.equal(login.status(), 200);
   await page.goto(url + "/?view=report&client=c");
@@ -106,6 +116,13 @@ test("funder preview and exports retain separate clinical series and omit pooled
   assert.doesNotMatch(await report.innerText(), pooled);
   assert.doesNotMatch(await page.locator('textarea[name="progressSummary"]').inputValue(), pooled);
 
+  const tableRows = () => report.locator("[data-domain-mastery] tbody tr").evaluateAll(rows=>
+    rows.map(row=>Array.from(row.cells, cell=>cell.textContent)));
+  const previewRows = await tableRows();
+  assert.deepEqual(previewRows, [
+    ["Communication","2","0","2","0","0.0%"],
+    ["Communication","3","1","1","0","33.3%"]
+  ]);
   const details = report.locator("#report-behavior-charts");
   await details.scrollIntoViewIfNeeded();
   await details.locator("canvas").first().waitFor();
@@ -116,6 +133,12 @@ test("funder preview and exports retain separate clinical series and omit pooled
       markers:canvas.__clinicalGraphLayout.events.map(e=>e.id), image:canvas.toDataURL()};
   }));
   const previewPlots = await readPlots();
+  assert.equal(await report.locator("#report-behavior-overview").count(),0);
+  assert.equal(await report.locator("canvas").evaluateAll(nodes=>nodes.filter(canvas=>
+    canvas.__clinicalGraphRenderState?.options.graphType==="behavior").length),7);
+  assert.deepEqual(await details.locator("canvas").evaluateAll(nodes=>nodes.map(canvas=>canvas.pointLabels)),
+    [["0","1"],["4","5"],["8","9"],["0"],["2"],["35"],["3"]]);
+  assert.equal(await details.locator("[data-behavior-analysis]").count(),3);
   assert.deepEqual(previewPlots.map(p=>[p.name,p.unit,p.values]),[
     ["Tantrum","Frequency",[0,1]],["Attention-Maintained Elopement","Frequency",[4,5]],
     ["Mixed measures","Frequency",[8,9]],["Mixed measures","Rate (denominator unspecified)",[0]],
@@ -126,6 +149,7 @@ test("funder preview and exports retain separate clinical series and omit pooled
     assert.deepEqual(p.phases,i===1?[null,"intervention"]:i>=3?["intervention"]:["baseline","intervention"]);
     assert.equal(p.boundary,i===1?null:day(1));
     assert.ok(p.markers.includes("annotation-b"+Math.min(i,2)));
+    if (i < 3) assert.equal(p.markers.filter(id=>id==="shared-note").length,1);
   }
   assert.equal((await details.innerText()).match(/different measurement types/g)?.length,1);
 
@@ -151,7 +175,9 @@ test("funder preview and exports retain separate clinical series and omit pooled
   assert.doesNotMatch(html, pooled);
   assert.ok(html.includes(progress));
   assert.match(html, /<strong>5<\/strong><span>Sessions reviewed<\/span>/);
-  for (const plot of previewPlots) assert.ok(html.includes(plot.image));
+  for (const plot of previewPlots) assert.equal(html.split(plot.image).length-1,1);
+  assert.equal((html.match(/data-domain-mastery=/g)||[]).length,2);
+  assert.equal((html.match(/data-report-program-analysis=/g)||[]).length,2);
   const seriesData = canvas => ({
     values: canvas.__clinicalGraphLayout.observationAnchors.map(anchor => anchor.point.y),
     markers: canvas.__clinicalGraphLayout.events.map(marker => marker.id),
@@ -176,6 +202,10 @@ test("funder preview and exports retain separate clinical series and omit pooled
   assert.ok(html.includes(printedSkill.image));
   assert.ok(printedSkill.markers.includes("mastery"));
   await page.emulateMedia({media:"print"});
+  assert.deepEqual(await tableRows(),previewRows);
+  assert.equal(await report.locator("canvas").count(),9);
+  assert.equal(await report.locator("[data-report-program-analysis]").count(),2);
+  assert.deepEqual(await details.locator("canvas").first().evaluate(canvas=>canvas.pointLabels),["0","1"]);
   // Split charts may be taller than a printed page. Their containers must
   // flow across pages while each measure stays with its individual plot.
   const pagination = await details.evaluate(zone=>{
@@ -193,6 +223,7 @@ test("funder preview and exports retain separate clinical series and omit pooled
   await report.getByText("Sessions reviewed", {exact:true}).waitFor();
   assert.ok((await report.innerText()).includes(progress));
   assert.equal(await dashboard.locator("strong").textContent(), "5");
+  assert.deepEqual(await tableRows(),previewRows);
   const stored = JSON.parse(await readFile(process.env.DB_PATH, "utf8"));
   assert.deepEqual(stored.clients[0].profile.graphPhaseLines,client.profile.graphPhaseLines);
   const draft = stored.clients[0].profile.funderReport;

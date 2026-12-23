@@ -1,4 +1,3 @@
-import { drawLineChart } from "./charts.js";
 import { behaviorMeasurementLabel, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
 
 // Apply draft presentation choices after the normal chart builder has resolved
@@ -6,9 +5,9 @@ import { behaviorMeasurementLabel, buildBehaviorMeasurementAnalysis } from "./be
 export function applyReportGraphInclusion(container, kind, period, excluded, renderAnalysis, rangeLabel = "Authorization period") {
   const choices = new Map();
   const repeats = new Map();
-  function choice(parts, label, list = true) {
+  function choice(parts, label) {
     const key = JSON.stringify([...period, ...parts]);
-    if (list) choices.set(key, label);
+    choices.set(key, label);
     return !excluded.has(key);
   }
 
@@ -29,7 +28,6 @@ export function applyReportGraphInclusion(container, kind, period, excluded, ren
       continue;
     }
 
-    const overview = kind === "behavior-overview";
     let removed = false;
     for (const plot of plots) {
       const rendered = plot.__clinicalGraphRenderState;
@@ -50,7 +48,7 @@ export function applyReportGraphInclusion(container, kind, period, excluded, ren
           id.push(occurrence);
           label += ` (${point.x}, ${point.y}${occurrence > 1 ? ", #" + occurrence : ""})`;
         }
-        return choice(id, label, !overview);
+        return choice(id, label);
       });
       if (!visible.length) {
         removed = true;
@@ -61,21 +59,19 @@ export function applyReportGraphInclusion(container, kind, period, excluded, ren
           plot.__graphInspection?.surface?.remove();
           plot.remove();
         }
-      } else if (visible.length !== rendered.series.length) {
-        drawLineChart(plot, visible, rendered.options);
-        const heading = plot.previousElementSibling;
-        if (heading?.matches("h4[data-behavior-measurement-panel], [data-behavior-measurement-panel] > h4")) {
-          heading.textContent = visible.map(item => item.name).join(", ") + " — " + rendered.options.yLabel;
-        }
       }
     }
     if (removed && !panel.querySelector("canvas")) panel.remove();
-    else if (removed && !overview) {
+    else if (removed) {
       // Retain a clinical interpretation for the included measures using the
       // same unit gate, phase configuration and analysis as the report builder.
       const remaining = [...panel.querySelectorAll("canvas")].map(c => c.__clinicalGraphRenderState);
       const series = remaining.flatMap(state => state.series);
       panel.querySelector(".graph-legend")?.remove();
+      if (series.every(item => item.points[0]?.measurementType === "frequency")) {
+        panel.querySelector("[data-behavior-analysis]").replaceChildren();
+        continue;
+      }
       const analysis = buildBehaviorMeasurementAnalysis(series, remaining[0].options);
       panel.querySelector("[data-behavior-analysis]").innerHTML = renderAnalysis(analysis, { rangeLabel });
     }

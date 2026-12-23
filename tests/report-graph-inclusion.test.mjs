@@ -83,7 +83,9 @@ test("draft graph choices round-trip by period through preview, export and reloa
   await page.reload();
   await openPicker();
   assert.equal(await range.inputValue(),"history");
-  for(const zone of ["#report-behavior-charts","#report-behavior-overview"]) {
+  assert.equal(await page.locator("#report-behavior-overview").count(),0);
+  {
+    const zone = "#report-behavior-charts";
     const dates=await page.locator(zone+" canvas").evaluateAll(nodes=>nodes.flatMap(c=>c.__clinicalGraphRenderState.series.flatMap(s=>s.points.map(p=>p.x))));
     assert.ok(dates.includes(day(10)));
   }
@@ -91,7 +93,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
   await duration.uncheck();
   await skill.uncheck();
   await parent.uncheck();
-  for (const zone of ["#report-behavior-charts","#report-behavior-overview"]) assert.deepEqual(await visibleUnits(zone),["Frequency"]);
+  assert.deepEqual(await visibleUnits("#report-behavior-charts"),["Frequency"]);
   assert.equal(await page.locator("#report-skill-charts canvas,#report-parent-training-charts canvas").count(),0);
   assert.ok((await page.locator(".report-document").innerText()).includes(client.programs[0].objective));
   await save();
@@ -123,7 +125,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
   await page.waitForSelector('body[data-print-ready="yes"]');
   const pdf = await page.pdf();
   assert.equal(pdf.subarray(0,5).toString(),"%PDF-");
-  for (const zone of ["#report-behavior-charts","#report-behavior-overview"]) assert.deepEqual(await visibleUnits(zone),["Frequency"]);
+  assert.deepEqual(await visibleUnits("#report-behavior-charts"),["Frequency"]);
   assert.equal(await page.locator("#report-skill-charts canvas,#report-parent-training-charts canvas").count(),0);
   const ordinaryGraphs = await context.newPage();
   await ordinaryGraphs.goto(url+"/?view=graphs&client=c");
@@ -147,7 +149,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
   for (const c of [frequency,duration,skill,parent]) assert.equal(await c.isChecked(),true);
   await changeStart(rangeB);
   assert.equal(await frequency.isChecked(),false);
-  // A homogeneous overview can contain more than one behavior on one axis.
+  // Excluding one frequency plot leaves exactly the other behavior.
   await changeStart(day(12));
   await page.locator('#funder-report-form input[name="endDate"]').fill(day(9));
   await choice("behavior-details","Leaving seat — Frequency").waitFor();
@@ -155,6 +157,7 @@ test("draft graph choices round-trip by period through preview, export and reloa
     ["Insufficient data", "Insufficient data", "0.0", "0.0"]);
   assert.ok((await levels.innerText()).includes(day(9)));
   await frequency.uncheck();
-  const overview = page.locator("#report-behavior-overview canvas");
-  assert.deepEqual(await overview.evaluate(c=>c.__clinicalGraphRenderState.series.map(s=>s.name)),["Leaving seat"]);
+  const remaining = page.locator("#report-behavior-charts canvas");
+  assert.equal(await remaining.count(),1);
+  assert.deepEqual(await remaining.evaluate(c=>c.__clinicalGraphRenderState.series.map(s=>s.name)),["Leaving seat"]);
 });

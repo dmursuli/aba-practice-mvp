@@ -56,7 +56,10 @@ export function drawLineChart(canvas, series, options = {}) {
     return;
   }
 
-  const model = buildClinicalGraphModel(series, options);
+  const annotations = options.overviewMarkers?.filter(marker => !(options.phaseMarkers || []).some(line =>
+    (line.id && line.id === marker.id) || (line.date === marker.date && marker.label === "Overview · " + line.label)));
+  const model = buildClinicalGraphModel(series, annotations?.length
+    ? { ...options, phaseMarkers: [...(options.phaseMarkers || []), ...annotations] } : options);
   const { dates } = model;
   const layout = buildClinicalGraphLayout(series, model, margin.left, plotWidth,
     options.graphType === "behavior" ? "calendar" : "sequence");
@@ -257,6 +260,8 @@ export function drawLineChart(canvas, series, options = {}) {
     ctx.fillStyle = color;ctx.beginPath();ctx.arc(point.x,point.y,4,0,Math.PI*2);ctx.fill();
   });
 
+  if (options.showReportValues) drawReportValues(ctx, datapointsToDraw, margin.left, margin.left + plotWidth, margin.top, margin.top + plotHeight);
+
   const inspectionMarkers = phaseMarkers.map(marker => ({
     ...marker, x: marker.renderX,
     top: margin.top - 24, bottom: margin.top + plotHeight
@@ -266,6 +271,42 @@ export function drawLineChart(canvas, series, options = {}) {
     top: margin.top - 24, bottom: margin.top + plotHeight
   });
   bindCanvasInspection(canvas, interactivePoints, inspectionMarkers, options);
+}
+
+function drawReportValues(ctx, points, left, right, top, bottom) {
+  // Reserve marker and label cells so dense charts keep their data points visible.
+  const used = new Set();
+  function cells(x, y, width, height, reserve) {
+    for (let i = Math.floor((x - width / 2) / 4); i <= (x + width / 2) / 4; i++) {
+      for (let j = Math.floor((y - height / 2) / 4); j <= (y + height / 2) / 4; j++) {
+        const key = i * 1024 + j;
+        if (reserve) used.add(key);
+        else if (used.has(key)) return false;
+      }
+    }
+    return true;
+  }
+  ctx.save();
+  ctx.font = "600 11px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const {point} of points) cells(point.x, point.y, 8, 8, true);
+  for (const {point, color} of points) {
+    const label = String(point.value);
+    const width = ctx.measureText(label).width + 4;
+    const x = Math.max(left + width / 2, Math.min(point.x, right - width / 2));
+    for (const y of [point.y - 15, point.y + 15]) {
+      if (y < top + 6 || y > bottom - 6 || !cells(x, y, width, 12, false)) continue;
+      cells(x, y, width, 12, true);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#fff";
+      ctx.strokeText(label, x, y);
+      ctx.fillStyle = color;
+      ctx.fillText(label, x, y);
+      break;
+    }
+  }
+  ctx.restore();
 }
 
 export function redrawLineChartTrend(canvas, showTrendLine) {

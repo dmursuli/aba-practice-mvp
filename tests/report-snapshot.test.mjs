@@ -27,7 +27,7 @@ test('actual report models keep captured programs, caregiver state and statuses 
     clientPrograms:()=>[{id:'p',name:'New live',targets:[]}],currentSessions:()=>[],currentMasteryCriteria:()=>({thresholdPercent:1}),
     currentParentTrainingGoals:()=>[{goalName:'New live caregiver',status:'mastered'}],parentTrainingSessionsForRange:()=>[],
     explicitParentTrainingGoalState,parentTrainingGoalMasteryDate,parentTrainingGoalKey,filterMasteredGoalsForPeriod,summarizeParentTrainingReport,
-    summarizeSkillAcquisitionReport,escapeHtml:String});
+    summarizeSkillAcquisitionReport,filteredReportSessions:()=>[],reportTargetCount:()=>0,escapeHtml:String});
   vm.runInContext(['reportClinicalContext','skillAcquisitionReportModel','parentTrainingReportModel','renderReportProgramInfo'].map(extract).join('\n'),context);
   const markup=context.renderReportProgramInfo(snap.programs[0]);
   assert.match(markup,/Captured objective/);assert.match(markup,/Mastered \/ maintenance targets:/);
@@ -65,7 +65,7 @@ test('report context reaches lazy, print, export and phase annotation paths with
   assert.match(extract('prepareFunderReportForExport'),/drawFunderReportCharts/);
   assert.match(extract('handlePrintFunderReport'),/prepareFunderReportForExport/);
   assert.match(extract('handleDownloadFunderReport'),/prepareFunderReportForExport/);
-  for(const name of ['drawSkillChartSet','drawBehaviorChartSet','drawParentTrainingChartSet','renderReportBehaviorOverviewChart']) {
+  for(const name of ['drawSkillChartSet','drawBehaviorChartSet','drawParentTrainingChartSet']) {
     assert.match(extract(name),/snapshotPhaseConfig/);assert.match(extract(name),/phaseConfig: .*phaseConfig|phaseConfig: context \? behaviorOverviewPhaseConfig/);
     assert.doesNotMatch(extract(name),/state\.clients\s*=|state\.activeClientId\s*=/);
   }
@@ -90,6 +90,7 @@ test('reopening restores narrative and produces stable preview after live client
     FormData:class {constructor(form){this.form=form;}get(name){return this.form.elements.find(f=>f.name===name)?.value||'';}},
     reportSnapshotDisclosure,hasMeaningfulFunderReportDraft,escapeHtml:String,formatDate:String,reportParagraph:String,
     currentReportSessionCounts:()=>({reviewed:0,completed:0}),filteredReportSessions:()=>[],reportTargetCount:()=>0,
+    summarizeSkillAcquisitionReport,clientPrograms:()=>client.programs || [],clientDomains:()=>["General"],
     sanitizeAssessmentDocumentRefs:()=>({assessmentGrid:[],standardizedAssessmentGrid:[]}),
     graphPhaseLineStoreForClient:()=>({'live-key':[{date:'2026-10-01'}]}),reportAssessmentDocumentRefsFromClient:()=>[],
     reportGraphPreferenceKeys:()=>[],state:{graphTrendVisibility:{}},fadePlanRows:{},serviceHourRows:{},
@@ -98,7 +99,7 @@ test('reopening restores narrative and produces stable preview after live client
     safeReportFilePreview:()=>'',renderParentTrainingProgressSummary:String,renderParentTrainingReportSummary:()=>'',
     renderDischargeCriteria:()=>'',renderFadePlanTable:()=>'',renderServiceHoursTable:()=>''});
   for(const name of ['defaultBackgroundInformation','defaultMedicalConcerns','defaultReasonForReferral','defaultImpactOfBehaviors','defaultFamilyStrengths','defaultInitialObservations','defaultInstructionalGoalsInfo','defaultGeneralizationMaintenance','defaultBarriersToTreatmentSummary','defaultRecommendations','defaultMedicalNecessity']) ctx[name]=()=>liveDefault;
-  vm.runInContext(['dateInputValue','reportClinicalContext','reportContextDisclosure','applyFunderReportDraft','buildReportProgressSummary','buildFunderReportPreviewMarkup'].map(extract).join('\n'),ctx);
+  vm.runInContext(['dateInputValue','reportClinicalContext','reportContextDisclosure','applyFunderReportDraft','buildReportProgressSummary','reportPlanPrograms','skillAcquisitionReportModel','renderSkillDomainSummary','buildFunderReportPreviewMarkup'].map(extract).join('\n'),ctx);
   ctx.applyFunderReportDraft(draft);
   const original=ctx.buildFunderReportPreviewMarkup();
   client.name='Changed live name';liveDefault='Changed live default';
