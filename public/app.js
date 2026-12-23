@@ -1,3 +1,4 @@
+import { openObjectiveEditor } from "./behavior-objective-editor.js";
 import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
 import { buildParentTrainingChartModels, firstParentObservations } from "./parent-training-graphs.js";
@@ -10994,6 +10995,7 @@ function renderPlanBehaviorSection(behaviors) {
       <span class="muted">${isRetired ? "Retired — historical data retained" : "Active"}</span>
       <div class="button-row">
         ${canEditClinical() ? `<button type="button" class="secondary-button" aria-expanded="false" data-manage-behavior-phase="${escapeHtml(behavior.id)}">Manage phases</button>` : ""}
+        ${canEditClinical() ? `<button type="button" class="secondary-button" data-behavior-objectives="${escapeHtml(behavior.id)}">Objectives</button>` : ""}
         <button type="button" class="secondary-button" data-open-plan-behavior-graph="${escapeHtml(behavior.id)}">View graph</button>
         <button type="button" class="secondary-button" data-set-plan-behavior-status="${escapeHtml(behavior.id)}" data-next-status="${isRetired ? "active" : "inactive"}">${isRetired ? "Reactivate" : "Retire behavior"}</button>
       </div>
@@ -11415,6 +11417,27 @@ async function handleDeleteDomain() {
 }
 
 async function handlePlanClick(event) {
+  const objectives = event.target.closest("[data-behavior-objectives]");
+  if (objectives && canEditClinical()) {
+    const clientId = currentClient()?.id;
+    const id = objectives.dataset.behaviorObjectives;
+    const behavior = clientBehaviors().find(item => item.id === id);
+    if (!clientId || !behavior) return;
+    return openObjectiveEditor(behavior, {
+      escapeHtml, cryptoId, today: dateInputValue(),
+      async save(edit) {
+        if (state.planSavePromise) await state.planSavePromise;
+        if (currentClient()?.id !== clientId) throw new Error("Reopen the original client’s plan.");
+        const { programs, behaviors } = currentPlanDraft();
+        const target = behaviors.find(item => item.id === id);
+        if (!target) throw new Error("Reload the plan before saving.");
+        target.objectiveEdit = edit;
+        await trackPlanSave(savePlan(programs, behaviors, {
+          type: "behavior-objectives-updated", behaviorId: id, behaviorName: target.name
+        }));
+      }
+    });
+  }
   const phaseButton = event.target.closest("[data-manage-behavior-phase], [data-save-behavior-phase]");
   if (phaseButton) return handleBehaviorPhaseControl(phaseButton);
   const clinicalAction = event.target.closest("[data-program-clinical-action]");

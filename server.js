@@ -1,3 +1,4 @@
+import { sanitizeBehaviors } from "./lib/behavior-objectives.mjs";
 import { skillObservationValue } from "./public/skill-graph-measurements.js";
 import { graphNumericValue, documentedBehaviorPhase, normalizeBehaviorPhase } from "./public/graph-values.js";
 import { appendBehaviorPhaseDecision, appendParentPhaseDecision, applyProgramClinicalAction, initializeNewProgramPhases, validateManagedPhaseEdit } from "./lib/program-phase-workflow.mjs";
@@ -3303,7 +3304,7 @@ export function createAppServer() {
           sessionId: creationContext.sessionId || "",
           sessionDate: /^\d{4}-\d{2}-\d{2}$/.test(creationContext.sessionDate || creationContext.date || "") ? (creationContext.sessionDate || creationContext.date) : new Date().toISOString().slice(0,10)
         });
-        client.behaviors = sanitizeBehaviors(payload.behaviors || client.behaviors || []);
+        client.behaviors = sanitizeBehaviors(payload.behaviors || client.behaviors || [], client.behaviors || [], actor);
         client.rbtPerformanceAreas = sanitizeRbtPerformanceAreas(payload.rbtPerformanceAreas || client.rbtPerformanceAreas || []);
         // Clinical actions and plan edits both append to this history.
         const existingLog = client.planChangeLog || [];
@@ -7079,14 +7080,6 @@ function sanitizePrograms(programs) {
 
 function sanitizeDomains(domains) {
   return [...new Set(domains.map((domain) => String(domain || "").trim()).filter(Boolean))];
-}
-
-function sanitizeBehaviors(behaviors) {
-  return behaviors.map((behavior) => ({
-    id: String(behavior.id),
-    name: String(behavior.name || "Behavior"),
-    status: behavior.status === "inactive" ? "inactive" : "active"
-  }));
 }
 
 function sanitizeParentGoals(goals) {

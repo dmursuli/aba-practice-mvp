@@ -2239,6 +2239,22 @@ button:focus-visible {
   flex-wrap: wrap;
 }
 
+.objective-editor {
+  width: min(1160px, 96vw);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+}
+
+.objective-editor::backdrop { background: rgb(15 32 50 / 45%); }
+.objective-baseline { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.objective-editor table { width: 100%; min-width: 990px; margin-top: 12px; text-align: left; }
+.objective-editor td, .objective-editor th { padding: 5px; }
+.objective-editor tbody tr:last-child td { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.objective-editor [hidden] { display: none; }
+.objective-editor input[type=checkbox] { width: auto; }
+.objective-editor label:not([hidden]):has(input[type=checkbox]) { display: inline-block; margin-left: 12px; }
+
 .plan-target {
   display: grid;
   grid-template-columns: minmax(180px, 1fr) minmax(140px, 180px) minmax(180px, 1fr);
