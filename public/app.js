@@ -10954,8 +10954,7 @@ function renderBehaviorPhaseEditor(mount, behaviorId, decisionId = "") {
         <option value="treatment">Treatment from this date · Leave earlier observations unchanged</option>
         ${(editing ? index === 0 : !latest || legacy) ? '<option value="classify">Treatment from this date · Classify earlier unknowns as Baseline</option>' : ""}
       </select></label>
-      ${editing ? `<label>Reason for correction<textarea required data-correction-reason></textarea></label>
-        <button type="button" class="secondary-button" data-cancel-behavior-phase="${escapeHtml(behaviorId)}">Cancel</button>`
+      ${editing ? `<button type="button" class="secondary-button" data-cancel-behavior-phase="${escapeHtml(behaviorId)}">Cancel</button>`
         : `<label><input type="checkbox" data-phase-97155> Document this decision in the 97155 session for ${escapeHtml(currentPlanChangeDate())}</label>`}
       <button type="button" class="secondary-button" data-save-behavior-phase="${escapeHtml(behaviorId)}"
         data-decision-id="${escapeHtml(decisionId)}">${editing ? "Apply correction" : "Save phase"}</button>
@@ -10998,8 +10997,6 @@ async function handleBehaviorPhaseControl(button) {
       renderBehaviorPhaseEditor(mount, behaviorId, decisionId);
       return;
     }
-    const reason = decisionId ? mount.querySelector("[data-correction-reason]").value.trim() : "";
-    if (decisionId && !reason) throw new Error("Enter a reason for the correction.");
     const date = mount.querySelector("[data-behavior-phase-date]").value;
     const choice = mount.querySelector("[data-behavior-phase-choice]").value;
     if (!choice || !date) throw new Error("Choose an effective date and a clinical decision.");
@@ -11012,11 +11009,11 @@ async function handleBehaviorPhaseControl(button) {
     const behavior = clientBehaviors().find(item => item.id === behaviorId);
     const decision = baselineBefore ? "Earlier unclassified observations will count as Baseline." : "No retrospective baseline will be applied.";
     const prompt = decisionId ? "Correct the saved decision to" : "Save";
-    const audit = decisionId ? `Reason: ${reason}. The original decision will remain in audit history.` : "Saved decisions are retained.";
+    const audit = decisionId ? "The original decision will remain in audit history." : "Saved decisions are retained.";
     if (!window.confirm(`${prompt} ${choice === "baseline" ? "Baseline" : "Treatment"} for ${behavior.name} from ${date}? ${decision} Documented phases take priority. ${audit}`)) return;
     const updated = await recordGraphPhaseDecision(clientId, {
       graphKey: graphTrendKey("behavior", behaviorId), date, baselineBefore, confirmed: true,
-      ...(decisionId ? { action: "correct-decision", decisionId, reason, phase: choice === "baseline" ? "baseline" : "treatment" }
+      ...(decisionId ? { action: "correct-decision", decisionId, phase: choice === "baseline" ? "baseline" : "treatment" }
         : { action, sessionContext: mount.querySelector("[data-phase-97155]").checked ? current97155SessionContext() : undefined }),
       timezoneOffset: new Date().getTimezoneOffset()
     });

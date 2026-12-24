@@ -73,7 +73,7 @@ test("legacy lines do not establish baseline until confirmed and remain intact",
 });
 
 const correction = (record, changes = {}) => ({ graphKey: key, action: "correct-decision", decisionId: record.id,
-  phase: "treatment", baselineBefore: false, date: record.date, confirmed: true, reason: "Reviewed original phase dates", ...changes });
+  phase: "treatment", baselineBefore: false, date: record.date, confirmed: true, ...changes });
 
 test("correction replaces the active boundary and preserves explicit observations, historical levels and prior decisions", () => {
   const client = makeClient();
@@ -108,13 +108,13 @@ test("correction replaces the active boundary and preserves explicit observation
   assert.throws(() => validateManagedPhaseEdit(client, {[key]: [original,marker]}, key), {status:409});
 });
 
-test("corrections require permission, confirmation, reason and a nonconflicting eligible date", () => {
+test("corrections require permission, confirmation and a nonconflicting eligible date", () => {
   const client = makeClient();
   const records = sessions.slice(0,3).map((session,i) => appendBehaviorPhaseDecision(client,sessions,
     {...payload,date:session.date,action:i===1?"start-treatment":"start-baseline",baselineBefore:false},actor));
   const before = structuredClone(client);
   const proposed = changes => correction(records[1], {phase:"baseline",...changes});
-  for (const invalid of [{confirmed:false},{reason:"  "},{phase:"other"},{phase:"treatment"},
+  for (const invalid of [{confirmed:false},{phase:"other"},{phase:"treatment"},
     {date:sessions[0].date},{date:sessions[2].date},{date:sessions[3].date},
     {phase:"treatment",baselineBefore:true},{baselineBefore:true},{decisionId:"missing"}]) {
     assert.throws(() => appendBehaviorPhaseDecision(client,sessions,proposed(invalid),actor));
