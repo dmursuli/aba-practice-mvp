@@ -1,5 +1,5 @@
 import { behaviorObservationValues } from "./behavior-graph-measurements.js";
-import { behaviorPhaseAt, behaviorPhaseRecords } from "./charts.js";
+import { behaviorPhaseAt, behaviorPhaseRecords, clinicalPhaseOf } from "./charts.js";
 import { objectiveTarget } from "./behavior-objectives.js";
 import { reportSessionRecords, validReportDate } from "./report-utils.js";
 
@@ -30,15 +30,17 @@ function monthDate(index, day = 1) {
 
 // One value per visit and measure. Collapse running counters without counting
 // repeated saves as independent observations. Never sum percentages.
-function monthlyData(sessions, clientId, behaviorId, config, lastObserved) {
-  const phases = behaviorPhaseRecords(config);
-  const months = new Map();
+function* objectiveVisits(sessions, clientId, behaviorId, phases, baselineWindow = null) {
   for (const session of reportSessionRecords(sessions, clientId)) {
     if (excluded(session)) continue;
+    if (baselineWindow && (session.date < baselineWindow.start || session.date > baselineWindow.end
+      || session.invalid || session.valid === false || /^(invalid|abandoned)$/i.test(session.sessionStatus))) continue;
     const groups = new Map();
     for (const entry of session.behaviors || []) {
-      if (entry.behaviorId !== behaviorId || excluded(entry)
-        || behaviorPhaseAt(phases, { ...entry, x: session.date }) === "baseline") continue;
+      if (entry?.behaviorId !== behaviorId || excluded(entry)) continue;
+      const baseline = behaviorPhaseAt(phases, { ...entry, x: session.date }) === "baseline";
+      if (baseline !== Boolean(baselineWindow)) continue;
+      if (baseline && (entry.invalid || entry.valid === false || entry.status === "invalid")) continue;
       for (const { measurementType: type, y } of behaviorObservationValues(entry, session)) {
         if (!["frequency", "percentage"].includes(type) || y == null || y < 0 || (type === "percentage" && y > 100)) continue;
         if (!groups.has(type)) groups.set(type, new Map());
@@ -53,14 +55,48 @@ function monthlyData(sessions, clientId, behaviorId, config, lastObserved) {
     }
     for (const [type, counters] of groups) {
       if (type === "percentage" && counters.size !== 1) continue;
-      if (lastObserved && session.date > (lastObserved.get(type) || "")) lastObserved.set(type, session.date);
-      const key = type + monthIndex(session.date);
-      const month = months.get(key) || { total: 0, count: 0, coverage: new Set() };
-      for (const counter of counters.values()) month.total += counter.y;
-      month.count++;
-      month.coverage.add(Math.min(3, Math.floor((Number(session.date.slice(8)) - 1) / 7)));
-      months.set(key, month);
+      yield { date: session.date, type, counters };
     }
+  }
+}
+
+export function objectiveBaselineCandidate(sessions, clientId, behaviorId, config, today) {
+  const phases = behaviorPhaseRecords(config, today);
+  const boundaries = new Map();
+  let start = "";
+  for (const record of phases) {
+    const phase = clinicalPhaseOf(record);
+    if (!validReportDate(record.date) || (boundaries.has(record.date) && boundaries.get(record.date) !== phase)) return null;
+    boundaries.set(record.date, phase);
+    // A new baseline episode supersedes prior episodes. The classifier resolves
+    // retrospective decisions, treatment boundaries and explicit observations.
+    if (phase === "baseline" && record.date > start) start = record.date;
+  }
+  const totals = new Map();
+  for (const { date, type, counters } of objectiveVisits(sessions, clientId, behaviorId, phases, { start, end: today })) {
+    const group = totals.get(type) || { total: 0, sessionCount: 0, start: date, end: date };
+    for (const counter of counters.values()) group.total += counter.y;
+    group.sessionCount++;
+    if (date < group.start) group.start = date;
+    if (date > group.end) group.end = date;
+    totals.set(type, group);
+  }
+  const group = totals.get("frequency") || totals.get("percentage");
+  if (!group || !Number.isFinite(group.total)) return null;
+  return { value: group.total / group.sessionCount, unit: totals.has("frequency") ? "instances/session" : "%",
+    start: group.start, end: group.end, sessionCount: group.sessionCount, source: "graph" };
+}
+
+function monthlyData(sessions, clientId, behaviorId, config, lastObserved) {
+  const months = new Map();
+  for (const { date, type, counters } of objectiveVisits(sessions, clientId, behaviorId, behaviorPhaseRecords(config))) {
+    if (lastObserved && date > (lastObserved.get(type) || "")) lastObserved.set(type, date);
+    const key = type + monthIndex(date);
+    const month = months.get(key) || { total: 0, count: 0, coverage: new Set() };
+    for (const counter of counters.values()) month.total += counter.y;
+    month.count++;
+    month.coverage.add(Math.min(3, Math.floor((Number(date.slice(8)) - 1) / 7)));
+    months.set(key, month);
   }
   return months;
 }

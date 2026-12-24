@@ -1,14 +1,20 @@
 import { objectiveTemplate, objectiveTarget, objectiveWording } from "./behavior-objectives.js";
 
-export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluations, save }) {
+export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluations, candidate, save }) {
   const plan = behavior.reductionObjectives || { version: 0, rows: [] };
   const base = plan.baseline || {};
+  let preview = Boolean(candidate && !plan.baseline);
   const dialog = document.createElement("dialog");
   dialog.className = "objective-editor";
   dialog.setAttribute("aria-labelledby", "objective-title");
   dialog.innerHTML = `<form>
     <h2 id="objective-title">${escape(behavior.name)} objectives</h2>
-    <p>Enter an established baseline only if documented. Leave all four fields blank if unknown.</p>
+    ${plan.baseline ? `<p>Saved ${base.source === "graph" ? "graph baseline" : "clinician-entered baseline"} · ${base.value} ${escape(base.unit)} · ${base.start} to ${base.end}</p>` : ""}
+    ${candidate ? `<p>Calculated from ${candidate.sessionCount} baseline session${candidate.sessionCount === 1 ? "" : "s"} · ${candidate.value} ${escape(candidate.unit)} · ${candidate.start} to ${candidate.end}</p>
+      <button type="button" class="secondary-button" data-toggle-baseline></button>
+      <label><input type="checkbox" name="acceptBaseline"> I accept this calculated baseline${plan.baseline ? " in place of the saved baseline" : ""}.</label>`
+      : '<p class="muted">Baseline unavailable from graph observations.</p>'}
+    <p class="muted" data-baseline-mode></p>
     <div class="objective-baseline">
       <label>Baseline average<input name="average" type="number" min="0" step="any" value="${base.value ?? ""}"></label>
       <label>Measurement unit<input name="unit" placeholder="instances/session" value="${escape(base.unit || "")}"></label>
@@ -128,9 +134,35 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     body.querySelector("[data-generate]").onclick = () => { generated = true; update(true); };
     if (!saved) body.querySelector("[data-action]").onclick = () => { drafts.delete(body); body.remove(); };
     drafts.set(body, { read, update, summary });
-    update(!saved);
+    update(!saved || preview);
   }
 
+  const fields = [average, unit, start, end];
+  let manual = fields.map(field => field.value);
+  function showBaseline() {
+    const mode = form.querySelector("[data-baseline-mode]");
+    mode.textContent = preview ? "Calculated baseline preview. Review the targets and accept before saving."
+      : "Enter a documented baseline or leave all four fields blank if unknown.";
+    if (!candidate) return;
+    const accept = form.elements.acceptBaseline;
+    accept.checked = false;
+    accept.required = preview;
+    accept.parentElement.hidden = !preview;
+    form.querySelector("[data-toggle-baseline]").textContent = preview
+      ? (plan.baseline ? "Keep saved baseline" : "Use manual entry") : "Review calculated baseline";
+    const values = preview ? [candidate.value, candidate.unit, candidate.start, candidate.end] : manual;
+    fields.forEach((field, index) => {
+      field.value = values[index];
+      field.readOnly = preview;
+    });
+    drafts.forEach(draft => draft.update?.(true));
+  }
+  if (candidate) form.querySelector("[data-toggle-baseline]").onclick = () => {
+    if (!preview) manual = fields.map(field => field.value);
+    preview = !preview;
+    showBaseline();
+  };
+  showBaseline();
   plan.rows.forEach(row => append(row, true));
   form.elements.minimumSegments.onchange = () => drafts.forEach(draft => {
     if (draft.summary) draft.summary.textContent = "Insufficient data — save and reopen to evaluate coverage changes.";
@@ -147,7 +179,9 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     form.inert = true;
     dialog.oncancel = event => event.preventDefault();
     try {
-      await save({ version: plan.version, minimumSegments: Number(form.elements.minimumSegments.value), baseline: baseline(), rows: Array.from(drafts.values(), draft => draft.read()) });
+      await save({ version: plan.version, minimumSegments: Number(form.elements.minimumSegments.value),
+        baseline: preview ? candidate : baseline(), acceptBaseline: preview && form.elements.acceptBaseline.checked,
+        timezoneOffset: new Date().getTimezoneOffset(), rows: Array.from(drafts.values(), draft => draft.read()) });
       dialog.close();
     } catch (error) {
       form.querySelector("[role=alert]").textContent = error.message;

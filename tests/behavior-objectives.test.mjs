@@ -4,6 +4,8 @@ import { sanitizeBehaviors } from "../lib/behavior-objectives.mjs";
 import { objectiveTemplate, objectiveTarget, objectiveWording } from "../public/behavior-objectives.js";
 import { openObjectiveEditor } from "../public/behavior-objective-editor.js";
 
+import { objectiveBaselineCandidate } from "../public/behavior-objective-evaluation.js";
+
 const behavior = { id: "b", name: "aggression", status: "active", objectives: ["Legacy goal"] };
 const baseline = { value: 10, unit: "instances/session", start: "2023-01-01", end: "2023-01-31" };
 const row = { ...objectiveTemplate()[3], id: "four", introduced: "2023-02-01", wording: "Original criterion" };
@@ -12,6 +14,54 @@ function save(previous, rows, reference = baseline, version = previous.reduction
   const payload = { ...previous, objectiveEdit: { version, rows, baseline: reference } };
   return sanitizeBehaviors([payload], [previous], { id: "clinician" })[0];
 }
+
+function visit(day, entry, extra = {}) {
+  return { clientId: "c", id: String(day), date: "2023-01-" + String(day).padStart(2, "0"),
+    behaviors: [{ behaviorId: "b", ...entry }], ...extra };
+}
+const candidate = (sessions, phaseMarkers = []) =>
+  objectiveBaselineCandidate(sessions, "c", "b", { phaseMarkers }, "2023-02-01");
+
+test("baseline uses the latest episode, explicit phases, valid visits and documented zeros", () => {
+  const phases = [{ date:"2023-01-01", phaseType:"baseline" }, { date:"2023-01-02", phaseType:"treatment" },
+    { date:"2023-01-03", phaseType:"baseline" }, { date:"2023-01-15", phaseType:"treatment" }];
+  const sessions = [visit(1,{frequency:90}),visit(3,{frequency:0}),visit(4,{frequency:null}),
+    visit(5,{frequency:80},{canceled:true}),visit(6,{frequency:80},{deleted:true}),
+    visit(7,{frequency:80,recorded:false}),visit(8,{frequency:80},{status:"invalid"}),
+    visit(9,{frequency:80,phase:"intervention",phaseDocumented:true}),visit(10,{frequency:-1}),
+    visit(11,{frequency:80,measurementType:"duration"}),visit(12,{percentage:80}),
+    visit(13,{frequency:20}),visit(15,{frequency:80})];
+  sessions[12].behaviors.push({behaviorId:"b",frequency:18,cumulative:true});
+  assert.deepEqual(candidate(sessions,phases),{...baseline,start:"2023-01-03",end:"2023-01-13",sessionCount:2,source:"graph"});
+  assert.equal(candidate(sessions,[phases[3]]),null);
+  assert.equal(candidate(sessions,[...phases,{date:"2023-01-03",phaseType:"treatment"}]),null);
+});
+
+test("unsupported and ambiguous observations do not supply a baseline or dilute percentage data", () => {
+  const sessions = [visit(1,{phase:"baseline",frequency:50},{historicalImport:true}),
+    visit(2,{phase:"baseline",duration:22}),visit(3,{phase:"baseline",frequency:""}),
+    visit(4,{phase:"baseline",percentage:101})];
+  assert.equal(candidate(sessions),null);
+  sessions.push(visit(5,{phase:"baseline",percentage:60}));
+  assert.deepEqual(candidate(sessions),{value:60,unit:"%",start:"2023-01-05",end:"2023-01-05",sessionCount:1,source:"graph"});
+});
+
+test("acceptance rejects stale observations and preserves frozen mastery and custom wording", () => {
+  const previous = save(behavior,[verified,{...row,id:"active"}]);
+  const sessions = [visit(1,{phase:"baseline",frequency:6})];
+  const edit = {version:1,baseline:candidate(sessions),rows:[{id:"four"},{...row,id:"active"}]};
+  const submit = () => sanitizeBehaviors([{...previous,objectiveEdit:edit}],[previous],{id:"clinician"},
+    {client:{id:"c",profile:{}},sessions})[0].reductionObjectives;
+  assert.throws(submit,/accept the calculated baseline/);
+  edit.acceptBaseline = true;
+  const saved = submit();
+  assert.deepEqual(saved.rows[0],previous.reductionObjectives.rows[0]);
+  assert.deepEqual(saved.rows[0].baseline,baseline);
+  assert.equal(saved.rows[1].wording,row.wording);
+  assert.deepEqual(saved.baseline,edit.baseline);
+  sessions.push(visit(2,{phase:"baseline",frequency:2}));
+  assert.throws(submit,/Baseline data changed/);
+});
 
 test("objectives are opt-in and the template calculates limits only from documented values", () => {
   assert.equal(typeof openObjectiveEditor, "function");

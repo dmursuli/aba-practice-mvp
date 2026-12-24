@@ -3321,7 +3321,7 @@ export function createAppServer() {
           sessionDate: /^\d{4}-\d{2}-\d{2}$/.test(creationContext.sessionDate || creationContext.date || "") ? (creationContext.sessionDate || creationContext.date) : new Date().toISOString().slice(0,10)
         });
         const previousBehaviors = client.behaviors || [];
-        client.behaviors = sanitizeBehaviors(payload.behaviors || client.behaviors || [], client.behaviors || [], actor);
+        client.behaviors = sanitizeBehaviors(payload.behaviors || previousBehaviors, previousBehaviors, actor, { client, sessions: current.sessions });
         client.rbtPerformanceAreas = sanitizeRbtPerformanceAreas(payload.rbtPerformanceAreas || client.rbtPerformanceAreas || []);
         // Clinical actions and plan edits both append to this history.
         const existingLog = client.planChangeLog || [];

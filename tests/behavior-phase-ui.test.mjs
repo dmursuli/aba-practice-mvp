@@ -123,4 +123,48 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   await open("report");
   await page.locator("#report-phase-warning").waitFor();
   assert.equal(await readBaseline(),"0.0");
+
+  await open("plan");
+  const objectives = page.locator('[data-behavior-objectives="b"]');
+  const dialog = page.locator(".objective-editor");
+  await objectives.click();
+  await dialog.getByText(/Baseline unavailable/).waitFor();
+  await dialog.locator("[data-cancel]").click();
+  await manage.click();
+  await editor.getByRole("button",{name:"Correct decision"}).click();
+  await editor.locator("[data-behavior-phase-choice]").selectOption("classify");
+  await apply.click();
+  await editor.getByText("Decision corrected.",{exact:false}).waitFor();
+  await objectives.click();
+  await dialog.getByText(/Calculated from 2 baseline sessions/).waitFor();
+  assert.deepEqual(await dialog.locator(".objective-baseline input").evaluateAll(fields=>fields.map(f=>f.value)),
+    ["1","instances/session",date(3),date(2)]);
+  await dialog.locator("[data-template]").click();
+  assert.deepEqual(await dialog.locator("[data-limit]").allTextContents(),
+    [0.8,0.6,0.4,0.2,0.05,0].map(n=>n+" instances/session"));
+  assert.match(await dialog.locator("textarea").nth(3).inputValue(),/no more than 0.2 instances per session/);
+  await dialog.getByLabel("Reduction percent").nth(3).fill("50");
+  assert.match(await dialog.locator("textarea").nth(3).inputValue(),/no more than 0.5 instances per session/);
+  const submit = dialog.getByText("Save objectives");
+  await submit.click();
+  assert.equal(await dialog.locator("[name=acceptBaseline]:invalid").count(),1);
+  await dialog.locator("[name=acceptBaseline]").check();
+  await submit.click();
+  await dialog.waitFor({state:"hidden"});
+  const withObjectives = await db();
+  assert.equal(withObjectives.clients[0].behaviors[0].reductionObjectives.baseline.source,"graph");
+  assert.deepEqual(withObjectives.sessions,sessions);
+  assert.deepEqual(withObjectives.clients[0].profile.funderReport.clinicalSnapshot,captured);
+  await objectives.click();
+  await dialog.getByText(/Saved graph baseline/).waitFor();
+  await dialog.locator("[name=average]").fill("12");
+  await submit.click();
+  await dialog.waitFor({state:"hidden"});
+  await objectives.click();
+  await dialog.getByText(/Saved clinician-entered baseline/).waitFor();
+  assert.equal(await dialog.locator("[name=average]").inputValue(),"12");
+  await dialog.locator("[data-toggle-baseline]").click();
+  assert.equal(await dialog.locator("[name=average]").inputValue(),"1");
+  await dialog.locator("[data-toggle-baseline]").click();
+  assert.equal(await dialog.locator("[name=average]").inputValue(),"12");
 });
