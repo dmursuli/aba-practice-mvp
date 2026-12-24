@@ -13,7 +13,7 @@ function excluded(record) {
       /^(cancelled|canceled|unrecorded|not recorded|missing|deleted|discarded|draft)$/i.test(String(value || "").trim()));
 }
 
-function measure(unit) {
+export function objectiveMeasure(unit) {
   const name = unit?.trim().toLowerCase();
   if (/^(instances?|occurrences?|events?|counts?|frequency)\s*(\/| per )\s*session$/.test(name)) return "frequency";
   if (["%", "percent", "percentage"].includes(name)) return "percentage";
@@ -30,7 +30,7 @@ function monthDate(index, day = 1) {
 
 // One value per visit and measure. Collapse running counters without counting
 // repeated saves as independent observations. Never sum percentages.
-function monthlyData(sessions, clientId, behaviorId, config) {
+function monthlyData(sessions, clientId, behaviorId, config, lastObserved) {
   const phases = behaviorPhaseRecords(config);
   const months = new Map();
   for (const session of reportSessionRecords(sessions, clientId)) {
@@ -53,6 +53,7 @@ function monthlyData(sessions, clientId, behaviorId, config) {
     }
     for (const [type, counters] of groups) {
       if (type === "percentage" && counters.size !== 1) continue;
+      if (lastObserved && session.date > (lastObserved.get(type) || "")) lastObserved.set(type, session.date);
       const key = type + monthIndex(session.date);
       const month = months.get(key) || { total: 0, count: 0, coverage: new Set() };
       for (const counter of counters.values()) month.total += counter.y;
@@ -67,7 +68,7 @@ function monthlyData(sessions, clientId, behaviorId, config) {
 function evaluate(row, plan, data, today, minimumSegments) {
   const historical = row.status === "Mastered";
   const base = historical ? row.baseline : plan.baseline;
-  const type = measure(base?.unit);
+  const type = objectiveMeasure(base?.unit);
   const target = historical ? row.target : objectiveTarget(base, row.reduction);
   const unknown = reason => ({ status: insufficient, reason, months: [] });
   if (!type || !Number.isFinite(target) || !Number.isFinite(base.value) || base.value <= 0
@@ -110,11 +111,11 @@ function evaluate(row, plan, data, today, minimumSegments) {
     start: months[0].date, end: monthDate(monthIndex(months.at(-1).date) + 1, 0), months };
 }
 
-export function evaluateObjectives(behavior, sessions, client, config, today) {
+export function evaluateObjectives(behavior, sessions, client, config, today, lastObserved) {
   const plan = behavior.reductionObjectives;
   const results = new Map();
   if (!plan?.rows.length) return results;
-  const data = monthlyData(sessions, client.id, behavior.id, config);
+  const data = monthlyData(sessions, client.id, behavior.id, config, lastObserved);
   for (const row of plan.rows) {
     const minimumSegments = (row.status === "Mastered" ? row : plan).minimumSegments ?? 4;
     results.set(row.id, { ...evaluate(row, plan, data, today, minimumSegments), minimumSegments });

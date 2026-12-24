@@ -1,3 +1,4 @@
+import { behaviorObjectiveReport, renderBehaviorObjectives } from "./report-behavior-objectives.js";
 import { evaluateObjectives } from "./behavior-objective-evaluation.js";
 import { openObjectiveEditor } from "./behavior-objective-editor.js";
 import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
@@ -10363,6 +10364,7 @@ function buildFunderReportPreviewMarkup() {
       <section>
         <h3>Behavior Reduction</h3>
         <p>Behavioral levels are reported across consecutive six-month periods to evaluate longitudinal treatment outcomes. Current levels of responding are calculated using the most recent four weeks of treatment data to characterize the client's current clinical presentation.</p>
+        <div data-report-behavior-objectives></div>
         <div id="report-behavior-charts" class="chart-zone" data-report-lazy-chart="behavior-details"></div>
       </section>
       <section>
@@ -13884,7 +13886,17 @@ function renderReportChartSection(container, sessions, kind, context = null) {
     });
   }
   const choices = applyReportGraphInclusion(container, kind, period, state.reportExcludedGraphs, renderReportGraphAnalysisMarkup, entireHistory ? "Entire treatment history" : "Authorization period");
-  if (kind === "behavior-details") renderReportBehaviorLevels(container, history, period[1]);
+  if (kind === "behavior-details") {
+    const levels = renderReportBehaviorLevels(container, history, period[1]);
+    const mount = container.parentElement.querySelector("[data-report-behavior-objectives]");
+    const model = behaviorObjectiveReport({
+      behaviors: context?.behaviors || clientBehaviors(), history, levels, clientId: state.activeClientId,
+      start: period[0], end: period[1], today: context?.preparationDate || dateInputValue(),
+      phaseConfig: id => context ? snapshotPhaseConfig(context, graphTrendKey("behavior", id))
+        : graphPhaseConfig(graphTrendKey("behavior", id))
+    });
+    mount.innerHTML = renderBehaviorObjectives(model, escapeHtml);
+  }
   const list = reportForm.querySelector(`[data-graph-choices="${kind}"]`);
   if (list) {
     list.innerHTML = [...choices].map(([key, label]) => `
@@ -13906,8 +13918,9 @@ function renderReportBehaviorLevels(container, history, end) {
     plots.set(id, { canvas, name: item.name });
     configs.set(id, rendered.options);
   }
-  if (!plots.size) return;
-  for (const [id, rows] of behaviorLevels(history, end, configs)) {
+  if (!plots.size) return new Map();
+  const levels = behaviorLevels(history, end, configs);
+  for (const [id, rows] of levels) {
     const { canvas, name } = plots.get(id);
     const panel = canvas.closest(".chart-panel");
     // Excluding other units can regenerate a frequency-only graph analysis.
@@ -13926,6 +13939,7 @@ function renderReportBehaviorLevels(container, history, end) {
         <p>${escapeHtml(behaviorNarrative(name, rows))}</p>
       </div>`);
   }
+  return levels;
 }
 
 function renderCharts() {
