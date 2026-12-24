@@ -91,7 +91,10 @@ export function drawLineChart(canvas, series, options = {}) {
   const yTop = options.maxY || Math.max(options.yStep || 1, Math.ceil(maxY * 1.15));
   const phaseLineX = phaseBoundary?.renderX ?? null;
   ctx.font = "12px system-ui, sans-serif";
-  const markerLabels = buildMarkerLabels(phaseMarkers, text => ctx.measureText?.(text).width ?? text.length * 7);
+  const labelMarkers = markers => markers.map(marker => marker.behaviorEvent && marker.label
+    ? { ...marker, label: formatGraphDate(marker.date) + " · " + marker.label } : marker);
+  const measureLabel = text => ctx.measureText?.(text).width ?? text.length * 7;
+  const markerLabels = buildMarkerLabels(labelMarkers(phaseMarkers), measureLabel);
 
   const boundaryLabels = [];
   if (Number.isFinite(phaseLineX)) {
@@ -107,7 +110,8 @@ export function drawLineChart(canvas, series, options = {}) {
     }
   }
   let phaseLabels = [];
-  if (responsive) {
+  const wrapLabels = responsive || phaseMarkers.some(marker => marker.behaviorEvent);
+  if (wrapLabels) {
     const labels = [...boundaryLabels];
     const originalLabels = [];
     const reservedBoundary = layout.labelSpaceBoundary;
@@ -115,16 +119,16 @@ export function drawLineChart(canvas, series, options = {}) {
       originalLabels.push({text:"Baseline",anchorX:margin.left+(reservedBoundary.renderX-margin.left)/2,color:"#1f2933"});
       originalLabels.push({text:reservedBoundary.label || "Treatment",anchorX:reservedBoundary.renderX+(margin.left+plotWidth-reservedBoundary.renderX)/2,color:"#1f2933"});
     }
-    layout.labelSpaceMarkers.forEach((marker) => {
+    labelMarkers(layout.labelSpaceMarkers).forEach((marker) => {
       const anchorX = marker.renderX;
       if (marker.label && Number.isFinite(anchorX)) originalLabels.push({ text: marker.label, anchorX, color: "#7a4f00", marker: true });
     });
     labels.push(...markerLabels);
     ctx.font = "12px system-ui, sans-serif";
-    phaseLabels = layoutPhaseLabels(labels, margin.left, margin.left + plotWidth, (text) => ctx.measureText(text).width);
+    phaseLabels = layoutPhaseLabels(labels, margin.left, margin.left + plotWidth, measureLabel);
     // Reserve the original label area so de-duplication cannot move observations
     // or change plot geometry, even when fewer label lanes are now drawn.
-    const originalLayout = layoutPhaseLabels(originalLabels, margin.left, margin.left + plotWidth, (text) => ctx.measureText(text).width);
+    const originalLayout = layoutPhaseLabels(originalLabels, margin.left, margin.left + plotWidth, measureLabel);
     const labelBottom = Math.max(0, ...originalLayout.map((label) => label.top + label.height));
     const extraHeight = Math.max(0, labelBottom + 12 - margin.top);
     margin.top += extraHeight;
@@ -254,8 +258,8 @@ export function drawLineChart(canvas, series, options = {}) {
 
   // Exclusion bands affect strokes only. Markers overlay those gaps; unchanged
   // datapoints are drawn last and remain authoritative even near a marker.
-  drawPhaseLine(ctx, margin, plotHeight, phaseBoundary, responsive ? [] : boundaryLabels);
-  drawPhaseMarkers(ctx, margin, plotHeight, phaseMarkers, !responsive, markerLabels);
+  drawPhaseLine(ctx, margin, plotHeight, phaseBoundary, wrapLabels ? [] : boundaryLabels);
+  drawPhaseMarkers(ctx, margin, plotHeight, phaseMarkers, !wrapLabels, markerLabels);
   datapointsToDraw.forEach(({point,color}) => {
     ctx.fillStyle = color;ctx.beginPath();ctx.arc(point.x,point.y,4,0,Math.PI*2);ctx.fill();
   });
@@ -327,7 +331,18 @@ export function buildClinicalGraphModel(series, options = {}) {
   const allPoints = series.flatMap((item) => item.points || []);
   const dates = [...new Set(allPoints.map((point) => point.x))].sort();
   const phaseBoundary = resolveTreatmentPhaseBoundary(dates, options.treatmentPhaseLine);
-  const phaseMarkers = normalizePhaseMarkers(options.phaseMarkers || [], dates, phaseBoundary)
+  let markers = options.phaseMarkers || [];
+  if (options.graphType === "behavior") {
+    const { startDate, endDate } = options.eventRange || {};
+    markers = markers.flatMap(marker => {
+      if (!["environmental", "environmentalChange"].includes(marker?.phaseType) || marker.historicalDecision
+        || marker.effectiveAt || clinicalPhaseOf(marker) || isTargetMasteryMarker(marker)) return [marker];
+      if ((startDate && marker.date < startDate) || (endDate && marker.date > endDate)) return [];
+      // Render-only metadata keeps events before a treatment boundary visible.
+      return [{ ...marker, phaseType: "environmentalChange", behaviorEvent: true }];
+    });
+  }
+  const phaseMarkers = normalizePhaseMarkers(markers, dates, phaseBoundary)
     .filter(marker => !marker.baselineObservationKey || allPoints.some(point => isBaselineAnchor(point, marker)));
   return {
     dates,
@@ -1044,6 +1059,16 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
   const intervals = edges.slice(1).map((right,index)=>({index,left:edges[index],right})).filter(interval=>interval.right>interval.left);
   const plotted = ordered.observations.filter(point => graphNumericValue(point.y) !== null);
   const assigned = ordered.events.map((marker,sourceIndex) => {
+    if (marker.behaviorEvent && spacing === "calendar" && dates.length) {
+      // Keep the observation axis and clinical boundary positions fixed. Events
+      // outside the sampled dates use the chart's available edge space.
+      const first = dateXPositions[0], last = dateXPositions.at(-1);
+      const fraction = (dateSortValue(marker.date) - dateSortValue(dates[0]))
+        / Math.max(1, dateSortValue(dates.at(-1)) - dateSortValue(dates[0]));
+      const renderX = marker.date < dates[0] ? first - edgeSpace / 2
+        : marker.date > dates.at(-1) ? last + edgeSpace / 2 : first + fraction * (last - first);
+      return { ...marker, sourceIndex, renderX, breaksLine: false };
+    }
     if (marker.baselineObservationKey) {
       const anchor = plotted.find(point => isBaselineAnchor(point, marker));
       if (!anchor) return null;
@@ -1079,7 +1104,7 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
   const eventKey = event => [event.date,event.effectiveAt || event.timestamp || "",event.id || "",event.label || "",event.targetId || (event.targetIds || []).join(",")].join("|");
   const baselineX = assigned.find(event => event.baselineObservationKey)?.renderX;
   const resolved = assigned.map(event=>{
-    if (event.baselineObservationKey) return event;
+    if (event.baselineObservationKey || (event.behaviorEvent && spacing === "calendar")) return event;
     const interval = intervals.find(item=>item.index===event.intervalIndex);
     const peers = assigned.filter(item=>item.intervalIndex===event.intervalIndex && item.regionLeft===event.regionLeft && item.regionRight===event.regionRight).sort((a,b)=>eventKey(a).localeCompare(eventKey(b)) || a.sourceIndex-b.sourceIndex);
     let regionLeft = Math.max(interval.left,...peers.map(item=>item.regionLeft));
@@ -1095,6 +1120,12 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
   const visible = resolved.filter(event => !(clinicalPhaseOf(event) === "intervention" && plotted.length
     && plotted.every(point => event.date < point.x || (event.date === point.x && event.effectiveAt && point.recordedAt
       && Date.parse(event.effectiveAt) < Date.parse(point.recordedAt) && observationSideOfEvent(point,event) > 0))));
+  // Keep the clinical line visible when a calendar event lands on its pixel.
+  for (const event of visible) {
+    if (event.behaviorEvent && visible.some(other => !other.behaviorEvent && Math.abs(other.renderX - event.renderX) < 3)) {
+      event.renderX += 5;
+    }
+  }
   const labelSpaceBoundary = boundaryMarker ? resolved.find(event=>event.sourceIndex===phaseMarkers.length) : null;
   const labelSpaceMarkers = resolved.filter(event=>!boundaryMarker || event.sourceIndex!==phaseMarkers.length);
   const renderedBoundary = boundaryMarker ? visible.find(event=>event.sourceIndex===phaseMarkers.length) : null;
@@ -1102,7 +1133,7 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
   return {dateXPositions,pointX,observationAnchors:ordered.observations.map(point=>({point,x:pointX(point)})),intervals,
     labelSpaceMarkers,labelSpaceBoundary,
     events:visible,labelAnchors:visible.map(event=>({event,x:event.renderX})),
-    strokeExclusionXs:[...new Set(visible.map(event=>event.renderX))].filter(Number.isFinite).sort((a,b)=>a-b),
+    strokeExclusionXs:[...new Set(visible.filter(event=>!event.behaviorEvent).map(event=>event.renderX))].filter(Number.isFinite).sort((a,b)=>a-b),
     markerBreakXs:renderedMarkers.filter(event=>event.breaksLine).map(event=>event.renderX),
     phaseMarkers:renderedMarkers,phaseBoundary:renderedBoundary ? {...phaseBoundary,renderX:renderedBoundary.renderX} : null};
 }

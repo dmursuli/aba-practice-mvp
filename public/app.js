@@ -9676,8 +9676,11 @@ function graphTreatmentPhaseLine(graphKey, series = []) {
 function renderCustomPhaseLineManager(graphKey, series, options = {}) {
   // Reports retain graph annotations but omit the editing/detail surface.
   if (options.readOnly) return "";
-  const range = graphSeriesDateRange(series);
   const behaviorGraph = graphKey.startsWith("behavior:");
+  const events = behaviorGraph && graphKey !== "behavior:overview";
+  const editable = !behaviorGraph || canEditClinical();
+  // An event need not coincide with a visit or fall inside the current viewport.
+  const range = events ? {} : graphSeriesDateRange(series);
   const markers = options.phaseConfig ? options.phaseConfig.phaseMarkers : customPhaseLinesForGraph(graphKey);
   const lines = behaviorGraph ? markers.filter(line => !clinicalPhaseOf(line) && !line.historicalDecision && !line.effectiveAt) : markers;
   const treatmentLine = options.phaseConfig ? options.phaseConfig.treatmentPhaseLine : graphTreatmentPhaseLine(graphKey, series);
@@ -9686,8 +9689,9 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
   const editingId = options.editingId || "";
   const editingLine = editingId ? lines.find((line) => line.id === editingId) : null;
   const editingTreatment = !behaviorGraph && options.editingTreatment === true;
-  const submitLabel = editingLine ? "Save phase line" : "Add phase line";
-  const actionLabel = options.readOnly ? "Environmental phase lines" : "Environmental phase lines";
+  const submitLabel = events ? (editingLine ? "Save Event Marker" : "Add Event Marker")
+    : editingLine ? "Save phase line" : "Add phase line";
+  const actionLabel = events ? "Event markers" : "Environmental phase lines";
   if (options.readOnly && !lines.length && !treatmentLine) return "";
   const listMarkup = lines.length
     ? `
@@ -9699,7 +9703,7 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
               <span>${escapeHtml(formatGraphDate(line.date))} - ${escapeHtml(line.lineStyle)}</span>
               ${line.note ? `<p class="graph-phase-line-note">${escapeHtml(line.note)}</p>` : ""}
             </div>
-            ${options.readOnly || line.editable === false ? "" : `
+            ${!editable || line.editable === false ? "" : `
               <div class="graph-phase-line-actions">
                 <button type="button" class="secondary-button" data-edit-phase-line="${escapeHtml(graphKey)}" data-phase-line-id="${escapeHtml(line.id)}">Edit</button>
                 <button type="button" class="delete-button" data-delete-phase-line="${escapeHtml(graphKey)}" data-phase-line-id="${escapeHtml(line.id)}">Delete</button>
@@ -9709,7 +9713,8 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
         `).join("")}
       </div>
     `
-    : `<p class="muted">No custom environmental phase lines saved for this graph.</p>`;
+    : events ? '<p class="muted">No event markers saved for this behavior.</p>'
+    : '<p class="muted">No custom environmental phase lines saved for this graph.</p>';
 
   const treatmentSummary = behaviorGraph
     ? `<p class="muted">Manage clinical phases for each behavior in Treatment Plan.</p>
@@ -9805,11 +9810,11 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
     `
     : "";
 
-  if (options.readOnly) {
+  if (!editable) {
     return `
       <section class="graph-phase-line-panel graph-phase-line-panel-readonly" aria-label="${escapeHtml(actionLabel)}">
         <div class="graph-analysis-toolbar">
-          <strong>Treatment phase line</strong>
+          <strong>Clinical phases</strong>
         </div>
         ${treatmentSummary}
         <div class="graph-analysis-toolbar">
@@ -9838,8 +9843,8 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
           <input type="date" name="phaseLineDate" value="${escapeHtml(editingLine?.date || "")}" ${range.startDate ? `min="${escapeHtml(range.startDate)}"` : ""} ${range.endDate ? `max="${escapeHtml(range.endDate)}"` : ""} required>
         </label>
         <label>
-          Label (optional)
-          <input type="text" name="phaseLineLabel" value="${escapeHtml(editingLine?.label || "")}" placeholder="Medication change, new RBT">
+          ${events ? "Event label" : "Label (optional)"}
+          <input type="text" name="phaseLineLabel" value="${escapeHtml(editingLine?.label || "")}" ${events ? 'required maxlength="80"' : ""} placeholder="Medication change, new RBT">
         </label>
         <label>
           Line style
@@ -9849,8 +9854,9 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
           </select>
         </label>
         <label>
-          Note
-          <input type="text" name="phaseLineNote" value="${escapeHtml(editingLine?.note || "")}" placeholder="Optional environmental note">
+          ${events ? "Clinical note (optional)" : "Note"}
+          ${events ? `<textarea name="phaseLineNote" rows="2" placeholder="Optional clinical note">${escapeHtml(editingLine?.note || "")}</textarea>`
+            : `<input type="text" name="phaseLineNote" value="${escapeHtml(editingLine?.note || "")}" placeholder="Optional environmental note">`}
         </label>
         <div class="graph-phase-line-form-actions">
           <button type="submit" class="secondary-button">${escapeHtml(submitLabel)}</button>
@@ -13268,11 +13274,13 @@ async function handleGraphPhaseLineClick(event) {
   const line = customPhaseLinesForGraph(graphKey).find((item) => item.id === phaseLineId);
   if (!line) return;
   const phaseLineName = line.label ? `"${line.label}"` : "unlabeled";
-  if (!window.confirm(`Delete the ${phaseLineName} phase line from this graph?`)) return;
+  if (graphKey.startsWith("behavior:") && (!canEditClinical() || line.editable === false || clinicalPhaseOf(line))) return;
+  const kind = graphKey.startsWith("behavior:") ? "event marker" : "phase line";
+  if (!window.confirm(`Delete the ${phaseLineName} ${kind} from this graph?`)) return;
   setCustomPhaseLinesForGraph(graphKey, customPhaseLinesForGraph(graphKey).filter((item) => item.id !== phaseLineId));
   markReportDraftDirty();
   await persistGraphPhaseLineUiChange({
-    successMessage: line.label ? `Removed phase line "${line.label}".` : "Removed unlabeled phase line.",
+    successMessage: line.label ? `Removed ${kind} "${line.label}".` : "Removed unlabeled phase line.",
     failureMessage: "Could not save phase line changes",
     control: remove
   });
@@ -13292,6 +13300,16 @@ async function handleGraphPhaseLineSubmit(event) {
   const existingId = String(values.get("phaseLineId") || "").trim();
   const startDate = form.dataset.startDate || "";
   const endDate = form.dataset.endDate || "";
+  const eventMarker = graphKey.startsWith("behavior:") && graphKey !== "behavior:overview";
+  if (graphKey.startsWith("behavior:") && !canEditClinical()) return;
+  if (eventMarker && existingId) {
+    const saved = customPhaseLinesForGraph(graphKey).find(line => line.id === existingId);
+    if (!saved || saved.editable === false || clinicalPhaseOf(saved)) return;
+  }
+  if (eventMarker && (!label || label.length > 80 || label.toLowerCase() === "target mastered")) {
+    graphsMessage.textContent = "Enter an event label of up to 80 characters. Target mastered is reserved for mastery annotations.";
+    return;
+  }
   if (graphKey.startsWith("behavior:") && (formKind === "treatment" || clinicalPhaseOf({ label }))) {
     graphsMessage.textContent = "Use Treatment Plan to set clinical phases. Choose a different label for an environmental annotation.";
     return;
@@ -13355,7 +13373,7 @@ async function handleGraphPhaseLineSubmit(event) {
   setCustomPhaseLinesForGraph(graphKey, nextLines);
   markReportDraftDirty();
   await persistGraphPhaseLineUiChange({
-    successMessage: existingId
+    successMessage: eventMarker ? `${existingId ? "Updated" : "Added"} event marker "${label}".` : existingId
       ? (label ? `Updated phase line "${label}".` : "Updated unlabeled phase line.")
       : (label ? `Added phase line "${label}".` : "Added unlabeled phase line."),
     failureMessage: "Could not save phase line changes",
@@ -14013,6 +14031,7 @@ function renderCharts() {
       yLabel: "frequency",
       emptyMessage: "Save a session to graph behavior observations",
       behaviorPhases,
+      eventRange: range,
       phaseMarkers: behaviorOverviewPhaseConfig.phaseMarkers,
       treatmentPhaseLine: behaviorOverviewPhaseConfig.treatmentPhaseLine,
       graphType: "behavior",
@@ -14828,6 +14847,7 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
       behaviorPhaseEnd: options.behaviorPhaseEnd,
       showReportValues: isReportChart,
       overviewMarkers: options.overviewMarkers,
+      eventRange: range,
       layoutMode: options.layoutMode,
       yStep: 1,
       yLabel: "frequency",

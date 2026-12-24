@@ -11,7 +11,7 @@ const layout=(input=series,options={},width=720)=>{const derived=deriveProgramPh
 function render(input,options={},width=804) {
  const strokes=[],labels=[],arcs=[],operations=[];let path=[];
  const ctx={scale(){},clearRect(){},fillRect(){},save(){},restore(){},translate(){},rotate(){},fill(){},setLineDash(v){this.dash=v;},measureText:t=>({width:t.length*6}),
-  fillText(t,x){labels.push({t,x});},beginPath(){path=[];},moveTo(x,y){path.push({x,y});},lineTo(x,y){path.push({x,y});},arc(x,y){arcs.push({x,y});operations.push({kind:"point"});},stroke(){operations.push({kind:"stroke",color:this.strokeStyle});strokes.push({color:this.strokeStyle,dash:this.dash||[],path:[...path]});}};
+  strokeText(){},fillText(t,x){labels.push({t,x});},beginPath(){path=[];},moveTo(x,y){path.push({x,y});},lineTo(x,y){path.push({x,y});},arc(x,y){arcs.push({x,y});operations.push({kind:"point"});},stroke(){operations.push({kind:"stroke",color:this.strokeStyle});strokes.push({color:this.strokeStyle,dash:this.dash||[],path:[...path]});}};
  const canvas={style:{},getContext:()=>ctx,getBoundingClientRect:()=>({width,left:0,top:0})};
  const previous=globalThis.window;globalThis.window={devicePixelRatio:1};
  try{drawLineChart(canvas,input,{maxY:100,...options});}finally{globalThis.window=previous;}
@@ -405,4 +405,32 @@ test('first-observation Baseline stroke is midway from its selected dot to the n
       assert.ok(line.renderX < tx.renderX && tx.renderX < next.x);
     }
   }
+});
+
+test("behavior event dates survive snapshots and render in range before treatment without changing clinical data", () => {
+  const event = { id: "med", date: "2026-01-05", label: "Medication started", phaseType: "environmental",
+    note: "Medication initiated per caregiver report." };
+  const phaseMarkers = [event, { ...event, id: "earlier", date: "2025-12-31" }, { ...event, id: "later", date: "2026-01-11" }];
+  const config = { phaseMarkers, treatmentPhaseLine: { date: "2026-01-08" } };
+  const snapshot = sanitizeClinicalSnapshot({ version: 1, phases: { "behavior:b": config } });
+  const options = { graphType: "behavior", eventRange: { startDate: "2026-01-01", endDate: "2026-01-10" } };
+  const plain = { ...options, treatmentPhaseLine: config.treatmentPhaseLine };
+  const before = structuredClone(series);
+  for (const settings of [{ ...config, layoutMode: "graphs" },
+    { ...snapshotPhaseConfig(snapshot, "behavior:b"), showReportValues: true }]) {
+    const result = render(series, { ...options, ...settings });
+    assert.deepEqual(result.layout.phaseMarkers.map(m => m.id), ["med"]);
+    const [first,,last] = result.layout.dateXPositions;
+    const x = result.layout.phaseMarkers[0].renderX;
+    assert.ok(Math.abs(x - (first + (last-first)*4/9)) < 0.001);
+    assert.equal(result.layout.phaseBoundary.renderX, layout(series, plain).phaseBoundary.renderX);
+    assert.ok(result.strokes.some(s => s.color === "#7a4f00" && s.path.length === 2 && s.path.every(p => p.x === x)));
+    assert.match(result.labels.map(l => l.t).join(" "), /Medication started/);
+    const details = result.canvas.__graphInspection.groups.find(group => group.date === event.date);
+    assert.equal(details.entries[0].note, event.note);
+    assert.deepEqual(buildGraphAnalysis(series, { ...options, ...settings }).analyses,
+      buildGraphAnalysis(series, plain).analyses);
+  }
+  assert.deepEqual(series, before);
+  assert.equal(render(series, { ...options, ...config, eventRange: {} }).layout.phaseMarkers.length, 3);
 });

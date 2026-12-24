@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {graphPhaseStoreSource, sanitizeCustomPhaseLines} from '../public/report-utils.js';
 import {applyProgramClinicalAction, programPhaseRecords} from '../lib/program-phase-workflow.mjs';
-import {programPhaseAt} from '../public/charts.js';
+import {programPhaseAt, clinicalPhaseOf, behaviorPhaseRecords, formatGraphDate} from '../public/charts.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url),'utf8');
 const line = (id,date) => ({id,date,label:'Treatment',phaseType:'treatment',source:'user'});
@@ -109,4 +109,57 @@ test('clearing the final phase cannot revive an older report boundary after relo
     assert.equal(programPhaseAt(programPhaseRecords({profile:persisted},id),{x:'2026-08-01'}),null);
   }
   assert.deepEqual(persisted.funderReport.customPhaseLines,legacy);
+});
+
+test("behavior event form uses scoped persistence and protects clinical records and permissions", async () => {
+  const key = "behavior:b", note = "Medication initiated per caregiver report.";
+  let profile = {graphPhaseLines:{[key]: [line("tx","2026-12-10")], "behavior:c":[line("other","2026-12-01")]}};
+  let editable = true;
+  function reload() {
+    const ui = view(profile, async (id, store, scope) => {
+      assert.equal(scope, key);
+      profile = {graphPhaseLines:structuredClone(store)};
+      return {id,profile};
+    });
+    Object.assign(ui, { clinicalPhaseOf, behaviorPhaseRecords, formatGraphDate, canEditClinical:()=>editable,
+      window:{confirm:()=>true}, FormData:class { constructor(form){return form.values;} },
+      graphsMessage:{}, escapeHtml:String, cryptoId:()=>"med", markReportDraftDirty(){},
+      persistGraphPhaseLineUiChange:()=>ui.persistGraphPhaseLinesForCurrentClient() });
+    for (const name of ["customPhaseLinesForGraph","setCustomPhaseLinesForGraph","graphPhaseLineMeta",
+      "handleGraphPhaseLineSubmit","handleGraphPhaseLineClick","renderCustomPhaseLineManager",
+      "selectTreatmentPhaseRecord","treatmentPhaseRecordForGraph","graphTreatmentPhaseLine"]) {
+      vm.runInContext(app.match(new RegExp("^(?:async )?function "+name+"\\([^\\n]*\\{[\\s\\S]*?^}", "m"))[0],ui);
+    }
+    return ui;
+  }
+  const submit = (ui,label,id="") => ui.handleGraphPhaseLineSubmit({preventDefault(){},target:{closest:()=>({
+    dataset:{phaseLineForm:key,phaseLineKind:"environmental"}, querySelector:()=>null,
+    values:new Map([["phaseLineDate","2026-12-15"],["phaseLineLabel",label],["phaseLineNote",note],["phaseLineId",id]])
+  })}});
+  const ui = reload();
+  assert.match(ui.renderCustomPhaseLineManager(key,[]),/Add Event Marker/);
+  for (const label of ["", "Treatment", "Baseline", "Target mastered"]) await submit(ui,label);
+  assert.equal(ui.customPhaseLinesForGraph(key).length,0);
+  await submit(ui,"Medication started");
+  const saved = reload();
+  const [event] = saved.customPhaseLinesForGraph(key);
+  assert.equal(event.behaviorId,"b");
+  assert.equal(event.note,note);
+  assert.equal(clinicalPhaseOf(event),null);
+  assert.match(saved.renderCustomPhaseLineManager(key,[],{editingId:"med"}), /Save Event Marker/);
+  editable=false;
+  const readonly=saved.renderCustomPhaseLineManager(key,[]);
+  assert.ok(readonly.includes(note));
+  assert.doesNotMatch(readonly,/data-(edit|delete)-phase-line|Add Event Marker/);
+  await submit(saved,"Blocked","med");
+  assert.equal(saved.customPhaseLinesForGraph(key)[0].label,"Medication started");
+  editable=true;
+  await submit(saved,"Medication updated","med");
+  const updated = reload();
+  assert.deepEqual([...updated.customPhaseLinesForGraph(key)].map(item=>item.label),["Medication updated"]);
+  await updated.handleGraphPhaseLineClick({target:{closest:s=>s==="[data-delete-phase-line]"
+    ? {dataset:{deletePhaseLine:key,phaseLineId:"med"}} : null}});
+  assert.equal(reload().customPhaseLinesForGraph(key).length,0);
+  assert.equal(profile.graphPhaseLines[key][0].id,"tx");
+  assert.equal(profile.graphPhaseLines["behavior:c"][0].id,"other");
 });
