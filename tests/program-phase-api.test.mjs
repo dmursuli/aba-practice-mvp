@@ -92,3 +92,49 @@ test('scoped writes retain the authoritative phase history for legacy and profil
     assert.deepEqual(stored.sessions,db.sessions);
   }
 });
+
+test("behavior corrections append protected audit events without changing SOAP, mastery, sessions or finalized snapshots", async () => {
+  const read = async () => JSON.parse(await readFile(process.env.DB_PATH,"utf8"));
+  const db = await read();
+  const c = db.clients[0];
+  const graphKey = "behavior:b";
+  c.behaviors = [{id:"b",name:"Leaving seat",reductionObjectives:{rows:[{id:"sto",status:"Mastered",verifiedBy:"bcba",mastered:"2024-01-01"}]}}];
+  c.profile.funderReport = {metadata:{draftStatus:"finalized"}, clinicalSnapshot:{version:1,clientId:c.id,phases:{}},background:"Final report"};
+  c.note97155History = [{id:"signed",sessionId:"signed",date:"2025-01-01",status:"finalized",note:"Signed",providerSignature:"Clinician"}];
+  c.note97151History = [{id:"draft",status:"draft",note:"Manual assessment"}];
+  db.sessions[0].behaviors = [{behaviorId:"b",frequency:0,phase:"baseline"}];
+  await writeFile(process.env.DB_PATH, JSON.stringify(db));
+  const path = "/api/clients/c/graph-phase-lines";
+  const first = await request(path,"POST",{graphKey,action:"start-treatment",date:"2025-01-01",baselineBefore:true,confirmed:true});
+  assert.equal(first.status,200);
+  const original = first.json.profile.graphPhaseLines[graphKey][0];
+  const before = await read();
+  const audit = before.auditLog.find(entry=>entry.details?.phaseId===original.id);
+  // Exercise the general audit window without generating thousands of requests.
+  before.auditLog = [...Array.from({length:4999},(_,i)=>({id:"padding-"+i,action:"ordinary"})),audit];
+  await writeFile(process.env.DB_PATH,JSON.stringify(before));
+  const change = {graphKey,action:"correct-decision",decisionId:original.id,confirmed:true,
+    phase:"baseline",date:original.date,baselineBefore:false,reason:"Source documentation reviewed",
+    sessionContext:{clientId:c.id,sessionId:"signed",sessionDate:original.date,serviceCode:"97155"}};
+  const response = await request(path,"POST",change);
+  assert.equal(response.status,200);
+  assert.equal((await request(path,"POST",change)).status,409);
+  const after = await read();
+  const corrected = after.clients[0].profile.graphPhaseLines[graphKey];
+  assert.equal(corrected.length,1);
+  assert.equal(corrected[0].clinicalPhase,"baseline");
+  assert.equal(corrected[0].sessionId,"");
+  const entry = after.auditLog.find(item=>item.action==="behavior-phase-corrected");
+  assert.deepEqual(after.auditLog.find(item=>item.id===audit.id),audit);
+  assert.equal(entry.details.original.id,original.id);
+  assert.equal(entry.details.original.baselineBefore,true);
+  assert.equal(entry.details.corrected.id,corrected[0].id);
+  assert.equal(entry.details.reason,change.reason);
+  assert.equal(entry.userId,corrected[0].decidedBy);
+  assert.ok(entry.timestamp && entry.details.corrected.decidedAt > original.date);
+  assert.deepEqual(after.sessions,before.sessions);
+  for (const field of ["behaviors","note97151History","note97155History","planChangeLog"]) {
+    assert.deepEqual(after.clients[0][field],before.clients[0][field]);
+  }
+  assert.deepEqual(after.clients[0].profile.funderReport,before.clients[0].profile.funderReport);
+});

@@ -71,3 +71,73 @@ test("legacy lines do not establish baseline until confirmed and remain intact",
   assert.equal(phases({treatmentPhaseLine:legacy,phaseMarkers:[record]})[0],"baseline");
   assert.deepEqual(client.profile.graphPhaseLines[key],[legacy,record]);
 });
+
+const correction = (record, changes = {}) => ({ graphKey: key, action: "correct-decision", decisionId: record.id,
+  phase: "treatment", baselineBefore: false, date: record.date, confirmed: true, reason: "Reviewed original phase dates", ...changes });
+
+test("correction replaces the active boundary and preserves explicit observations, historical levels and prior decisions", () => {
+  const client = makeClient();
+  const original = appendBehaviorPhaseDecision(client, sessions, { ...payload, baselineBefore: true }, actor);
+  const marker = { id: "event", phaseType: "environmental", label: "Setting change", date: sessions[2].date };
+  client.profile.graphPhaseLines[key].push(marker);
+  const config = () => ({ phaseMarkers: client.profile.graphPhaseLines[key] });
+  const snapshot = sanitizeClinicalSnapshot({version:1, phases:{[key]:config()}});
+  const before = structuredClone({ sessions, snapshot, original });
+  const now = "2026-01-14T13:14:15.000Z";
+  const change = appendBehaviorPhaseDecision(client, sessions,
+    correction(original, { date: sessions[2].date, decidedAt: original.date, decidedBy: "wrong" }), actor, now);
+  assert.deepEqual(change.replaced, [before.original]);
+  assert.equal(change.corrected.decidedBy, actor.id);
+  assert.equal(change.corrected.decidedAt, now);
+  assert.equal(change.corrected.date, sessions[2].date);
+  assert.equal(change.corrected.sessionId, "");
+  assert.equal(config().phaseMarkers.length, 2);
+  assert.ok(config().phaseMarkers.includes(marker));
+  assert.deepEqual(phases(config()), [null,null,"baseline","intervention"]);
+  const frozen = snapshotPhaseConfig(snapshot,key);
+  assert.deepEqual(phases(frozen),["baseline","intervention","baseline","intervention"]);
+  const average = config => behaviorLevels(sessions, sessions.at(-1).date, new Map([["b",config]])).get("b")[0].average;
+  assert.equal(average(frozen), "4.0");
+  assert.equal(average(config()), "8.0");
+  assert.throws(() => appendBehaviorPhaseDecision(client,sessions,correction(original),actor), {status:409});
+  const updated = appendBehaviorPhaseDecision(client, sessions,
+    correction(change.corrected,{phase:"baseline", date:sessions[0].date}),actor);
+  assert.deepEqual(updated.replaced,[change.corrected]);
+  assert.deepEqual(phases(config()),["baseline","baseline","baseline","intervention"]);
+  assert.deepEqual({ sessions, snapshot, original }, before);
+  assert.throws(() => validateManagedPhaseEdit(client, {[key]: [original,marker]}, key), {status:409});
+});
+
+test("corrections require permission, confirmation, reason and a nonconflicting eligible date", () => {
+  const client = makeClient();
+  const records = sessions.slice(0,3).map((session,i) => appendBehaviorPhaseDecision(client,sessions,
+    {...payload,date:session.date,action:i===1?"start-treatment":"start-baseline",baselineBefore:false},actor));
+  const before = structuredClone(client);
+  const proposed = changes => correction(records[1], {phase:"baseline",...changes});
+  for (const invalid of [{confirmed:false},{reason:"  "},{phase:"other"},{phase:"treatment"},
+    {date:sessions[0].date},{date:sessions[2].date},{date:sessions[3].date},
+    {phase:"treatment",baselineBefore:true},{baselineBefore:true},{decisionId:"missing"}]) {
+    assert.throws(() => appendBehaviorPhaseDecision(client,sessions,proposed(invalid),actor));
+  }
+  for (const date of ["2999-01-01","2025-01-05","2025-02-30"]) {
+    assert.throws(() => appendBehaviorPhaseDecision(client,sessions,correction(records[2],{date}),actor));
+  }
+  assert.throws(() => appendBehaviorPhaseDecision(client,sessions,proposed({}),{role:"rbt"}), {status:403});
+  assert.deepEqual(client,before);
+  const result = appendBehaviorPhaseDecision(client,sessions,correction(records[2],{
+    phase:"baseline",date:sessions[3].date
+  }),actor);
+  const middle = appendBehaviorPhaseDecision(client,sessions,correction(records[1],{date:sessions[2].date}),actor);
+  assert.deepEqual(client.profile.graphPhaseLines[key], [records[0],middle.corrected,result.corrected]);
+});
+
+test("correcting a confirmed legacy boundary retains both source records in history and one active decision", () => {
+  const client = makeClient();
+  const legacy = {id:"legacy",date:payload.date,phaseType:"treatment",label:"Treatment",source:"user"};
+  client.profile.graphPhaseLines = {[key]:[legacy]};
+  const decision = appendBehaviorPhaseDecision(client,sessions,{...payload,baselineBefore:false},actor);
+  const change = appendBehaviorPhaseDecision(client,sessions,correction(decision,{baselineBefore:true}),actor);
+  assert.deepEqual(change.replaced,[legacy,decision]);
+  assert.deepEqual(client.profile.graphPhaseLines[key],[change.corrected]);
+  assert.equal(phases({phaseMarkers:client.profile.graphPhaseLines[key]})[0],"baseline");
+});

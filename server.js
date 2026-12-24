@@ -218,10 +218,10 @@ async function writeDb(db, deletedClientId = "") {
       } };
     }
     const auditIds = new Set((db.auditLog || []).map(entry => entry.id));
-    const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || entry.action === "behavior-phase-changed" || refresh.has(entry.clientId))
+    const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || behaviorPhaseAudit(entry.action) || refresh.has(entry.clientId))
       && entry.clientId !== deletedClientId && !auditIds.has(entry.id));
-    if (concurrent.length) db.auditLog = [...concurrent, ...(db.auditLog || [])]
-      .sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 5000);
+    if (concurrent.length) db.auditLog = retainAuditHistory([...concurrent, ...(db.auditLog || [])]
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
     return db;
   });
   parentHistoryAtRead.set(db, parentHistory(db));
@@ -2624,6 +2624,10 @@ export function createAppServer() {
           return;
         }
       }
+      if (behaviorPhaseAudit(String(payload.action))) {
+        sendJson(res, 400, { errors: ["Phase audit entries require a saved clinical decision."] });
+        return;
+      }
       if (payload.action === "funder-report-generated") {
         const { startDate, endDate } = payload.details || {};
         if (!payload.clientId || !validReportDate(startDate) || !validReportDate(endDate) || startDate > endDate) {
@@ -3101,6 +3105,11 @@ export function createAppServer() {
           if (req.method === "POST") {
             if (key?.startsWith("behavior:")) {
               const record = appendBehaviorPhaseDecision(client, current.sessions, payload, actor);
+              if (payload.action === "correct-decision") {
+                client.updatedAt = record.corrected.decidedAt;
+                logAudit(current, req, actor, "behavior-phase-corrected", { clientId: client.id, details: record });
+                return current;
+              }
               recordGraphActivity(client, key, payload.sessionContext, actor,
                 `recorded a ${record.label} phase decision effective ${record.date}`);
               client.updatedAt = record.decidedAt;
@@ -6204,6 +6213,15 @@ function restorePracticeBackup(currentDb, backup) {
   };
 }
 
+function behaviorPhaseAudit(action) {
+  return action === "behavior-phase-changed" || action === "behavior-phase-corrected";
+}
+
+// Retain the decision chain beyond the rolling general audit window.
+function retainAuditHistory(entries) {
+  return entries.length <= 5000 ? entries : entries.filter((entry, index) => index < 5000 || behaviorPhaseAudit(entry.action));
+}
+
 function logAudit(db, req, user, action, options = {}) {
   db.auditLog = db.auditLog || [];
   const client = (db.clients || []).find((item) => item.id === options.clientId);
@@ -6221,7 +6239,7 @@ function logAudit(db, req, user, action, options = {}) {
     details: cleanAuditDetails(options.details || {}),
     ip: req.socket.remoteAddress || ""
   });
-  db.auditLog = db.auditLog.slice(0, 5000);
+  db.auditLog = retainAuditHistory(db.auditLog);
 }
 
 function cleanAuditDetails(details) {

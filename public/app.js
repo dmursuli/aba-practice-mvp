@@ -9682,7 +9682,7 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
   const events = behaviorGraph && graphKey !== "behavior:overview";
   const editable = !behaviorGraph || canEditClinical();
   // An event need not coincide with a visit or fall inside the current viewport.
-  const range = events ? {} : graphSeriesDateRange(series);
+  const range = events ? { startDate: "", endDate: "" } : graphSeriesDateRange(series);
   const markers = options.phaseConfig ? options.phaseConfig.phaseMarkers : customPhaseLinesForGraph(graphKey);
   const lines = behaviorGraph ? markers.filter(line => !clinicalPhaseOf(line) && !line.historicalDecision && !line.effectiveAt) : markers;
   const treatmentLine = options.phaseConfig ? options.phaseConfig.treatmentPhaseLine : graphTreatmentPhaseLine(graphKey, series);
@@ -10912,16 +10912,25 @@ function bindPlanReviewInputs() {
   });
 }
 
-function renderBehaviorPhaseEditor(mount, behaviorId) {
+function renderBehaviorPhaseEditor(mount, behaviorId, decisionId = "") {
   const config = graphPhaseConfig(graphTrendKey("behavior", behaviorId));
-  const records = behaviorPhaseRecords(config).sort((a, b) => a.date.localeCompare(b.date));
+  const phases = behaviorPhaseRecords(config);
+  // A legacy treatment line and its confirmed decision share a single boundary.
+  const records = phases.filter(line => !(line.phaseType === "treatment" && !line.historicalDecision &&
+    phases.some(other => other.historicalDecision && other.date === line.date && clinicalPhaseOf(other) === "intervention")))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const index = records.findIndex(record => record.id === decisionId);
+  const editing = records[index];
+  if (decisionId && !editing) throw new Error("This decision changed. Reopen Manage phases.");
   const latest = records.at(-1);
   const legacy = latest && records.every(record => record === latest && record.phaseType === "treatment"
     && !record.historicalDecision && !record.effectiveAt);
   const today = dateInputValue();
   const dates = behaviorDecisionDates(currentSessions(), currentClient().id, behaviorId);
-  const choices = [...new Set([...dates, today, ...(legacy ? [latest.date] : [])])]
-    .filter(date => date <= today && (!latest || date > latest.date || (legacy && date === latest.date))).sort().reverse();
+  const choices = [...new Set([...dates, today, editing?.date, legacy ? latest.date : ""])]
+    .filter(date => date && date <= today && (editing
+      ? (!index || date > records[index - 1].date) && (!records[index + 1] || date < records[index + 1].date)
+      : !latest || date > latest.date || (legacy && date === latest.date))).sort().reverse();
   const phase = behaviorPhaseAt(records, { x: today, recordedAt: new Date().toISOString() });
   const phaseName = value => value === "intervention" ? "Treatment" : value === "baseline" ? "Baseline" : value || "Unknown";
   mount.innerHTML = `
@@ -10930,7 +10939,10 @@ function renderBehaviorPhaseEditor(mount, behaviorId) {
     <p class="muted">${dates.length ? `Observations from ${dates[0]} to ${dates.at(-1)}` : "No recorded observations"}. Documented observation phases take priority.</p>
     ${records.length ? `<ul>${records.map(record => `<li>${escapeHtml(record.date)} · ${escapeHtml(phaseName(clinicalPhaseOf(record)))}
       ${record.baselineBefore ? " · Earlier unclassified observations count as Baseline" : ""}
-      ${record.decidedAt ? " · Saved " + escapeHtml(record.decidedAt.slice(0, 10)) : ""}</li>`).join("")}</ul>` : ""}
+      ${record.decidedAt ? " · Saved " + escapeHtml(record.decidedAt.slice(0, 10)) : ""}
+      ${!editing && canEditClinical() && !record.effectiveAt && ["baseline", "intervention"].includes(clinicalPhaseOf(record))
+        ? `<button type="button" class="secondary-button" data-correct-behavior-phase="${escapeHtml(behaviorId)}" data-decision-id="${escapeHtml(record.id)}">Correct decision</button>` : ""}</li>`).join("")}</ul>` : ""}
+    ${editing ? `<strong>Correct ${phaseName(clinicalPhaseOf(editing))} effective ${escapeHtml(editing.date)}</strong>` : ""}
     ${choices.length ? `<div class="button-row">
       <label>Effective date<select data-behavior-phase-date>
         <option value="">Choose a date</option>
@@ -10940,18 +10952,28 @@ function renderBehaviorPhaseEditor(mount, behaviorId) {
         <option value="">Choose a phase</option>
         <option value="baseline">Baseline from this date</option>
         <option value="treatment">Treatment from this date · Leave earlier observations unchanged</option>
-        ${!latest || legacy ? '<option value="classify">Treatment from this date · Classify earlier unknowns as Baseline</option>' : ""}
+        ${(editing ? index === 0 : !latest || legacy) ? '<option value="classify">Treatment from this date · Classify earlier unknowns as Baseline</option>' : ""}
       </select></label>
-      <label><input type="checkbox" data-phase-97155> Document this decision in the 97155 session for ${escapeHtml(currentPlanChangeDate())}</label>
-      <button type="button" class="secondary-button" data-save-behavior-phase="${escapeHtml(behaviorId)}">Save phase</button>
+      ${editing ? `<label>Reason for correction<textarea required data-correction-reason></textarea></label>
+        <button type="button" class="secondary-button" data-cancel-behavior-phase="${escapeHtml(behaviorId)}">Cancel</button>`
+        : `<label><input type="checkbox" data-phase-97155> Document this decision in the 97155 session for ${escapeHtml(currentPlanChangeDate())}</label>`}
+      <button type="button" class="secondary-button" data-save-behavior-phase="${escapeHtml(behaviorId)}"
+        data-decision-id="${escapeHtml(decisionId)}">${editing ? "Apply correction" : "Save phase"}</button>
     </div>` : '<p class="muted">A new phase must start after the latest decision.</p>'}
     <p role="status" class="form-message" data-behavior-phase-message></p>
     </div>`;
+  if (editing) {
+    mount.querySelector("[data-behavior-phase-date]").value = editing.date;
+    mount.querySelector("[data-behavior-phase-choice]").value = clinicalPhaseOf(editing) === "baseline"
+      ? "baseline" : editing.baselineBefore ? "classify" : "treatment";
+  }
 }
 
 async function handleBehaviorPhaseControl(button) {
   if (!canEditClinical() || button.disabled) return;
-  const behaviorId = button.dataset.manageBehaviorPhase || button.dataset.saveBehaviorPhase;
+  const behaviorId = button.dataset.manageBehaviorPhase || button.dataset.saveBehaviorPhase
+    || button.dataset.correctBehaviorPhase || button.dataset.cancelBehaviorPhase;
+  const decisionId = button.dataset.decisionId;
   const mount = button.closest(".plan-target").querySelector("[data-behavior-phase-editor]");
   const clientId = currentClient()?.id;
   const active = () => currentView() === "plan" && currentClient()?.id === clientId && mount.isConnected;
@@ -10972,27 +10994,41 @@ async function handleBehaviorPhaseControl(button) {
       button.setAttribute("aria-expanded", "true");
       return;
     }
+    if (button.dataset.correctBehaviorPhase || button.dataset.cancelBehaviorPhase) {
+      renderBehaviorPhaseEditor(mount, behaviorId, decisionId);
+      return;
+    }
+    const reason = decisionId ? mount.querySelector("[data-correction-reason]").value.trim() : "";
+    if (decisionId && !reason) throw new Error("Enter a reason for the correction.");
     const date = mount.querySelector("[data-behavior-phase-date]").value;
     const choice = mount.querySelector("[data-behavior-phase-choice]").value;
     if (!choice || !date) throw new Error("Choose an effective date and a clinical decision.");
     const baselineBefore = choice === "classify";
     const legacy = graphTreatmentPhaseLine(graphTrendKey("behavior", behaviorId));
-    if (legacy && !legacy.hidden && ((date === legacy.date && choice === "baseline") || (baselineBefore && date !== legacy.date))) {
+    if (!decisionId && legacy && !legacy.hidden && ((date === legacy.date && choice === "baseline") || (baselineBefore && date !== legacy.date))) {
       throw new Error("To classify earlier observations, confirm Treatment on the saved boundary date " + legacy.date + ".");
     }
     const action = choice === "baseline" ? "start-baseline" : "start-treatment";
     const behavior = clientBehaviors().find(item => item.id === behaviorId);
-    const decision = baselineBefore ? "Earlier unclassified observations will count as Baseline." : "Earlier observations will keep their classifications.";
-    if (!window.confirm(`Save ${choice === "baseline" ? "Baseline" : "Treatment"} for ${behavior.name} from ${date}? ${decision} Documented phases take priority. Saved decisions are retained.`)) return;
+    const decision = baselineBefore ? "Earlier unclassified observations will count as Baseline." : "No retrospective baseline will be applied.";
+    const prompt = decisionId ? "Correct the saved decision to" : "Save";
+    const audit = decisionId ? `Reason: ${reason}. The original decision will remain in audit history.` : "Saved decisions are retained.";
+    if (!window.confirm(`${prompt} ${choice === "baseline" ? "Baseline" : "Treatment"} for ${behavior.name} from ${date}? ${decision} Documented phases take priority. ${audit}`)) return;
     const updated = await recordGraphPhaseDecision(clientId, {
-      graphKey: graphTrendKey("behavior", behaviorId), action, date, baselineBefore, confirmed: true,
-      sessionContext: mount.querySelector("[data-phase-97155]").checked ? current97155SessionContext() : undefined,
+      graphKey: graphTrendKey("behavior", behaviorId), date, baselineBefore, confirmed: true,
+      ...(decisionId ? { action: "correct-decision", decisionId, reason, phase: choice === "baseline" ? "baseline" : "treatment" }
+        : { action, sessionContext: mount.querySelector("[data-phase-97155]").checked ? current97155SessionContext() : undefined }),
       timezoneOffset: new Date().getTimezoneOffset()
     });
     replaceClient(updated);
+    if (decisionId && currentClient()?.id === clientId) {
+      if (currentView() === "graphs") renderCharts();
+      if (programGraphModalCanvas.dataset.behaviorChart === behaviorId) openBehaviorGraphModal(behaviorId);
+    }
     if (!active()) return;
     renderBehaviorPhaseEditor(mount, behaviorId);
-    mount.querySelector("[data-behavior-phase-message]").textContent = "Phase saved. Session records are unchanged.";
+    mount.querySelector("[data-behavior-phase-message]").textContent = decisionId
+      ? "Decision corrected. Session records and saved reports are unchanged." : "Phase saved. Session records are unchanged.";
   } catch (error) {
     if (active()) (mount.querySelector("[data-behavior-phase-message]") || planMessage).textContent = error.message;
   } finally { button.disabled = false; }
@@ -11464,7 +11500,7 @@ async function handlePlanClick(event) {
       }
     });
   }
-  const phaseButton = event.target.closest("[data-manage-behavior-phase], [data-save-behavior-phase]");
+  const phaseButton = event.target.closest("[data-manage-behavior-phase], [data-save-behavior-phase], [data-correct-behavior-phase], [data-cancel-behavior-phase]");
   if (phaseButton) return handleBehaviorPhaseControl(phaseButton);
   const clinicalAction = event.target.closest("[data-program-clinical-action]");
   if (clinicalAction) { await handleProgramClinicalAction(clinicalAction); return; }
