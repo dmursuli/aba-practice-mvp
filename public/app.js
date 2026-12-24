@@ -16,7 +16,7 @@ import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHis
 import { isParentTrainingRecord, adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
 import { calculateRbtFidelity, setRbtFidelityResponse } from "./rbt-fidelity.js";
 import { completedSessionDisclosure, reportSessionCounts, reportSessionRecords, validReportDate, buildCompactGraphAnalysisSentence, buildEditableSkillAcquisitionSummary, buildFunderDraftRecord, estimateJsonBytes, graphPhaseStoreSource, hasMeaningfulFunderReportDraft, parseNumberedObjectives, sanitizeAssessmentDocumentRefs, sanitizeCustomPhaseLines, sanitizeTrendVisibilityMap, summarizeSkillAcquisitionReport } from "./report-utils.js";
-import { format97155TargetChangeSummary, generateSoapNote, planChangesFor97155Session, summarize97155TargetChanges } from "./soap.js";
+import { assessmentBehaviorFindings, format97155TargetChangeSummary, generateSoapNote, planChangesFor97155Session, summarize97155TargetChanges } from "./soap.js";
 import { availableBehaviorsForSession, availableTargetsForSession, dedupeBehaviorEntries, dedupeTargetEntries, duplicateBehaviorIds, duplicateTargetIdsFromPrograms, normalizeSkillDataCollectionType } from "./session-utils.js";
 
 const state = {
@@ -9591,7 +9591,7 @@ async function persistGraphPhaseLinesForCurrentClient() {
   if (!pending) return null;
   const write = async () => {
     if (saves !== state.graphPhaseSaves) throw new Error("The signed-in session changed.");
-    const updated = await updateClientGraphPhaseLines(client.id, pending.store, pending.graphKey);
+    const updated = await updateClientGraphPhaseLines(client.id, pending.store, pending.graphKey, pending.activity);
     if (saves === state.graphPhaseSaves) replaceClient(updated);
     return updated;
   };
@@ -9858,6 +9858,7 @@ function renderCustomPhaseLineManager(graphKey, series, options = {}) {
           ${events ? `<textarea name="phaseLineNote" rows="2" placeholder="Optional clinical note">${escapeHtml(editingLine?.note || "")}</textarea>`
             : `<input type="text" name="phaseLineNote" value="${escapeHtml(editingLine?.note || "")}" placeholder="Optional environmental note">`}
         </label>
+        ${events ? `<label><input type="checkbox" name="link97155"> Document this annotation edit in the 97155 session for ${escapeHtml(currentPlanChangeDate())}</label>` : ""}
         <div class="graph-phase-line-form-actions">
           <button type="submit" class="secondary-button">${escapeHtml(submitLabel)}</button>
           ${editingLine ? `<button type="button" class="secondary-button" data-cancel-phase-line="${escapeHtml(graphKey)}">Cancel</button>` : ""}
@@ -10939,6 +10940,7 @@ function renderBehaviorPhaseEditor(mount, behaviorId) {
         <option value="treatment">Treatment from this date · Leave earlier observations unchanged</option>
         ${!latest || legacy ? '<option value="classify">Treatment from this date · Classify earlier unknowns as Baseline</option>' : ""}
       </select></label>
+      <label><input type="checkbox" data-phase-97155> Document this decision in the 97155 session for ${escapeHtml(currentPlanChangeDate())}</label>
       <button type="button" class="secondary-button" data-save-behavior-phase="${escapeHtml(behaviorId)}">Save phase</button>
     </div>` : '<p class="muted">A new phase must start after the latest decision.</p>'}
     <p role="status" class="form-message" data-behavior-phase-message></p>
@@ -10982,6 +10984,7 @@ async function handleBehaviorPhaseControl(button) {
     if (!window.confirm(`Save ${choice === "baseline" ? "Baseline" : "Treatment"} for ${behavior.name} from ${date}? ${decision} Documented phases take priority. Saved decisions are retained.`)) return;
     const updated = await recordGraphPhaseDecision(clientId, {
       graphKey: graphTrendKey("behavior", behaviorId), action, date, baselineBefore, confirmed: true,
+      sessionContext: mount.querySelector("[data-phase-97155]").checked ? current97155SessionContext() : undefined,
       timezoneOffset: new Date().getTimezoneOffset()
     });
     replaceClient(updated);
@@ -12252,8 +12255,7 @@ function upsertNoteHistoryEntry(serviceCode, record) {
   return [normalized, ...remaining].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
 }
 
-function confirmRegenerateNote(serviceCode, nextNote) {
-  const selected = selectedNoteHistoryEntry(serviceCode);
+function confirmRegenerateNote(serviceCode, nextNote, selected = selectedNoteHistoryEntry(serviceCode)) {
   const status = soapEntryStatus({ type: serviceCode, record: selected });
   if (selected?.note && status === "draft" && String(selected.note).trim() !== String(nextNote).trim()) {
     return window.confirm("This note contains manual edits. Regenerating may overwrite them. Continue?");
@@ -12422,20 +12424,20 @@ async function handleGenerate97155Note() {
     return;
   }
   const note = generate97155Note(sessionContext);
-  if (!confirmRegenerateNote("97155", note)) {
+  const existingDraft = noteHistoryEntriesFor("97155").find(entry =>
+    (entry.sessionId || entry.id) === sessionContext.sessionId && soapEntryStatus({type:"97155",record:entry}) === "draft");
+  if (!confirmRegenerateNote("97155", note, existingDraft)) {
     note97155Status.textContent = "Regeneration canceled.";
     return;
   }
-  const existingDraft = noteHistoryEntriesFor("97155").find(entry =>
-    (entry.sessionId || entry.id) === sessionContext.sessionId && soapEntryStatus({type:"97155",record:entry}) === "draft");
   const note97155History = upsertNoteHistoryEntry("97155", draftNoteHistoryMetadata({
     ...existingDraft,
     id: existingDraft?.id || sessionContext.sessionId,
     sessionId: sessionContext.sessionId || "",
     note,
     date: sessionDetails.date,
-    providerSignature: sessionDetails.providerSignature,
-    providerCredential: sessionDetails.providerCredential,
+    providerSignature: existingDraft?.providerSignature || sessionDetails.providerSignature,
+    providerCredential: existingDraft?.providerCredential || sessionDetails.providerCredential,
     startTime: sessionDetails.startTime,
     endTime: sessionDetails.endTime,
     setting: sessionDetails.setting,
@@ -12488,11 +12490,18 @@ function generate97151Note() {
   const targetCount = reportTargetCount(sessions);
   const activePrograms = clientPrograms().filter((program) => (program.status || "active") !== "mastered").length;
   const activeBehaviors = clientBehaviors().filter((behavior) => behavior.status !== "inactive").length;
+  const snapshot = startDate && endDate ? reportClinicalContext() : null;
+  const findings = startDate && endDate ? assessmentBehaviorFindings({
+    behaviors: snapshot?.behaviors || clientBehaviors(), history: reportSessionRecords(currentSessions(), client.id),
+    clientId: client.id, start: startDate, end: endDate, today: snapshot?.preparationDate || dateInputValue(),
+    phaseConfig: id => snapshot ? snapshotPhaseConfig(snapshot, graphTrendKey("behavior", id))
+      : graphPhaseConfig(graphTrendKey("behavior", id))
+  }) : "";
 
   return [
     `S: ${preparedBy} prepared this 97151 behavior identification assessment draft for ${client?.name || "the client"} on ${formatDate(assessmentDate)}. The review period covered ${formatDate(startDate)} through ${formatDate(endDate)}.`,
     "",
-    `O: ${methods.length ? `Assessment methods listed in the report include ${methods.join(" and ")}. ` : ""}The review covered ${counts.reviewed} session record${counts.reviewed === 1 ? "" : "s"} and ${targetCount} distinct skill acquisition target${targetCount === 1 ? "" : "s"}. Sessions completed: ${counts.completed}. Current treatment planning reflects ${activePrograms} active program${activePrograms === 1 ? "" : "s"} and ${activeBehaviors} active behavior${activeBehaviors === 1 ? "" : "s"}.`,
+    `O: ${methods.length ? `Assessment methods listed in the report include ${methods.join(" and ")}. ` : ""}The review covered ${counts.reviewed} session record${counts.reviewed === 1 ? "" : "s"} and ${targetCount} distinct skill acquisition target${targetCount === 1 ? "" : "s"}. Sessions completed: ${counts.completed}. Current treatment planning reflects ${activePrograms} active program${activePrograms === 1 ? "" : "s"} and ${activeBehaviors} active behavior${activeBehaviors === 1 ? "" : "s"}.${findings}`,
     "",
     "A: Review the available findings and document the clinical interpretation, including implications for goals, maintenance, and continued services.",
     "",
@@ -12665,7 +12674,7 @@ function generate97155Note(sessionContext = current97155SessionContext({ create:
   const changes = planChangesFor97155Session(client?.planChangeLog || [], {
     ...sessionContext,
     clientId: client?.id || sessionContext.clientId || "",
-    sessionDate: sessionContext.sessionDate || sessionDetails.date,
+    sessionDate: sessionDetails.date,
     date: sessionDetails.date
   });
   const targetChangeSummary = format97155TargetChangeSummary(summarize97155TargetChanges(changes));
@@ -12678,9 +12687,9 @@ function generate97155Note(sessionContext = current97155SessionContext({ create:
     "",
     `O: ${targetChangeSummary}${rbtFeedbackText}${sessionDetails.notes ? ` Additional supervision note: ${sessionDetails.notes}` : ""}`,
     "",
-    "A: Treatment plan updates were completed to align active acquisition, maintenance, and behavior-reduction procedures with current clinical priorities and client performance.",
+    "A: Review the documented session findings against current treatment goals and client performance.",
     "",
-    "P: Implement updated targets during upcoming 97153 sessions. Continue monitoring acquisition, maintenance, and behavior data to guide future protocol modifications.",
+    "P: Continue monitoring acquisition, maintenance, and behavior data to guide future protocol modifications.",
     "",
     signatureBlock(sessionDetails.providerSignature, sessionDetails.providerCredential, sessionDetails.date)
   ].join("\n");
@@ -13371,6 +13380,11 @@ async function handleGraphPhaseLineSubmit(event) {
     }
   ];
   setCustomPhaseLinesForGraph(graphKey, nextLines);
+  if (eventMarker && values.get("link97155")) {
+    state.graphPhaseSaves.get(currentClient().id).activity = {
+      markerId: nextLines.at(-1).id, sessionContext: current97155SessionContext()
+    };
+  }
   markReportDraftDirty();
   await persistGraphPhaseLineUiChange({
     successMessage: eventMarker ? `${existingId ? "Updated" : "Added"} event marker "${label}".` : existingId

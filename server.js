@@ -1,3 +1,4 @@
+import { annotationActivity, objectiveActivity, recordGraphActivity } from "./lib/behavior-soap-activity.mjs";
 import { sanitizeBehaviors } from "./lib/behavior-objectives.mjs";
 import { skillObservationValue } from "./public/skill-graph-measurements.js";
 import { graphNumericValue, documentedBehaviorPhase, normalizeBehaviorPhase } from "./public/graph-values.js";
@@ -3100,6 +3101,8 @@ export function createAppServer() {
           if (req.method === "POST") {
             if (key?.startsWith("behavior:")) {
               const record = appendBehaviorPhaseDecision(client, current.sessions, payload, actor);
+              recordGraphActivity(client, key, payload.sessionContext, actor,
+                `recorded a ${record.label} phase decision effective ${record.date}`);
               client.updatedAt = record.decidedAt;
               logAudit(current, req, actor, "behavior-phase-changed", {
                 clientId: client.id, details: { graphKey: key, action: payload.action, date: record.date,
@@ -3124,6 +3127,10 @@ export function createAppServer() {
             else delete next[key];
           }
           validateManagedPhaseEdit(client, next, key);
+          if (payload.activity && key?.startsWith("behavior:")) {
+            recordGraphActivity(client, key, payload.activity.sessionContext, actor,
+              annotationActivity(graphPhaseStoreSource(client.profile)[key], next[key], payload.activity.markerId));
+          }
           client.profile = { ...client.profile, graphPhaseLines: next };
           client.updatedAt = new Date().toISOString();
           logAudit(current, req, actor, "graph-phase-lines-updated", {
@@ -3304,12 +3311,22 @@ export function createAppServer() {
           sessionId: creationContext.sessionId || "",
           sessionDate: /^\d{4}-\d{2}-\d{2}$/.test(creationContext.sessionDate || creationContext.date || "") ? (creationContext.sessionDate || creationContext.date) : new Date().toISOString().slice(0,10)
         });
+        const previousBehaviors = client.behaviors || [];
         client.behaviors = sanitizeBehaviors(payload.behaviors || client.behaviors || [], client.behaviors || [], actor);
         client.rbtPerformanceAreas = sanitizeRbtPerformanceAreas(payload.rbtPerformanceAreas || client.rbtPerformanceAreas || []);
         // Clinical actions and plan edits both append to this history.
         const existingLog = client.planChangeLog || [];
         const savedIds = new Set(existingLog.map(entry => entry.id));
-        client.planChangeLog = [...existingLog, ...sanitizePlanChangeLog((payload.planChangeLog || []).filter(entry => !savedIds.has(entry.id)))];
+        const additions = sanitizePlanChangeLog((payload.planChangeLog || []).filter(entry => !savedIds.has(entry.id)));
+        for (const change of additions) {
+          if (change.type !== "behavior-objectives-updated") continue;
+          const behavior = client.behaviors.find(item => item.id === change.behaviorId);
+          if (!behavior) continue;
+          const previous = previousBehaviors.find(item => item.id === behavior.id);
+          change.behaviorName = behavior.name;
+          change.behaviorActivity = objectiveActivity(previous?.reductionObjectives, behavior.reductionObjectives);
+        }
+        client.planChangeLog = [...existingLog, ...additions];
         const note97151History = sanitizeNoteHistoryEntries(payload.note97151History ?? client.note97151History ?? [], "97151");
         const note97155History = sanitizeNoteHistoryEntries(payload.note97155History ?? client.note97155History ?? [], "97155");
         const rawNote97151 = String(payload.note97151 ?? client.note97151 ?? "").trim();

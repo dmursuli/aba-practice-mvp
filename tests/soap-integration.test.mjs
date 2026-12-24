@@ -107,6 +107,61 @@ async function loginAs(identifier = "admin", password = "admin123") {
   return result.cookie;
 }
 
+test("97155 behavior changes persist only with matching session evidence and leave SOAP history untouched", async () => {
+  const fixture = structuredClone(baseDb);
+  const client = fixture.clients[0];
+  const sessionContext = { clientId: client.id, sessionId: "visit", sessionDate: "2025-05-01", serviceCode: "97155" };
+  const baseline = { value: 10, unit: "instances/session", start: "2025-01-01", end: "2025-01-31" };
+  const row = { id: "sto", label: "STO 1", wording: "Reduce", status: "Active", reduction: 20,
+    months: 3, introduced: "2025-02-01" };
+  const behavior = { id: "b", name: "Aggression", status: "active",
+    reductionObjectives: { baseline, rows: [row], version: 1, minimumSegments: 4 } };
+  client.behaviors = [behavior];
+  client.note97155History = ["draft","finalized","amended"].map(status => ({
+    id: status, sessionId: status, noteStatus: status, status, date: "2025-04-01", note: "Manual " + status,
+    providerSignature: "Provider", providerCredential: "BCBA", finalized: status !== "draft"
+  }));
+  await resetDb(fixture);
+  const cookie = await loginAs();
+  const save = async (path, body, method = "PUT") => {
+    const result = await request("/api/clients/client-1/" + path, { cookie, method, body });
+    assert.equal(result.response.status, 200, JSON.stringify(result.json.errors));
+    return result.json;
+  };
+  const summary = (client, context = sessionContext) => format97155TargetChangeSummary(
+    summarize97155TargetChanges(planChangesFor97155Session(client.planChangeLog, context)));
+  const rows = [{ ...row, reduction: 80, months: 2 }, { ...row, id: "lto", label: "LTO", reduction: 100 }];
+  const change = { ...sessionContext, type: "behavior-objectives-updated", behaviorId: "b" };
+  const first = await save("plan", { behaviors: [{ ...behavior, objectiveEdit: { version: 1, baseline, rows } }],
+    planChangeLog: [{ ...change, id: "update" }] });
+  assert.match(summary(first), /revised criteria for STO 1 .*80% reduction, maximum 2 instances\/session for 2/);
+  assert.match(summary(first), /added LTO/);
+  assert.doesNotMatch(summary(first), /mastery of/);
+  const history = structuredClone(first.note97155History);
+  const verified = await save("plan", { behaviors: [{ ...behavior, objectiveEdit: { version: 2, baseline,
+    rows: [{ ...rows[0], status: "Mastered", confirmed: true, mastered: "2025-04-30" }, rows[1]] } }],
+    planChangeLog: [{ ...change, id: "verify" }] });
+  assert.match(summary(verified), /clinician-confirmed mastery of STO 1 dated 2025-04-30/);
+  const graphKey = "behavior:b";
+  const marker = { id: "m", date: "2025-03-05", label: "Medication started", note: "Private dosage", phaseType: "environmental" };
+  const graph = (line, linked) => save("graph-phase-lines", { graphKey, graphPhaseLines: { [graphKey]: [line] },
+    activity: linked ? { markerId: line.id, sessionContext } : undefined });
+  const unrelated = await graph(marker, false);
+  assert.doesNotMatch(summary(unrelated), /Medication/);
+  const updated = await graph({ ...marker, label: "Medication change" }, true);
+  assert.match(summary(updated), /updated graph annotation “Medication change” for 2025-03-05/);
+  assert.doesNotMatch(summary(updated), /Private dosage/);
+  for (const extra of [{ sessionId: "" }, { sessionId: "other" }, { sessionDate: "2025-05-02" }, { clientId: "other" }]) {
+    assert.doesNotMatch(summary(updated, { ...sessionContext, ...extra }), /Medication|STO|LTO/);
+  }
+  const date = new Date().toISOString().slice(0, 10);
+  const phased = await save("graph-phase-lines", { graphKey, sessionContext, date, action: "start-baseline",
+    confirmed: true, baselineBefore: false }, "POST");
+  assert.match(summary(phased), /recorded a Baseline phase decision effective/);
+  assert.deepEqual(phased.note97155History, history);
+  assert.equal(history.length, 3);
+});
+
 test("97155 SOAP reads target-status changes persisted through the treatment-plan endpoint", async () => {
   await resetDb();
   const cookie = await loginAs();

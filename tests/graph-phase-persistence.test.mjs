@@ -121,7 +121,7 @@ test("behavior event form uses scoped persistence and protects clinical records 
       profile = {graphPhaseLines:structuredClone(store)};
       return {id,profile};
     });
-    Object.assign(ui, { clinicalPhaseOf, behaviorPhaseRecords, formatGraphDate, canEditClinical:()=>editable,
+    Object.assign(ui, { clinicalPhaseOf, behaviorPhaseRecords, formatGraphDate, currentPlanChangeDate:()=>"2026-12-15", canEditClinical:()=>editable,
       window:{confirm:()=>true}, FormData:class { constructor(form){return form.values;} },
       graphsMessage:{}, escapeHtml:String, cryptoId:()=>"med", markReportDraftDirty(){},
       persistGraphPhaseLineUiChange:()=>ui.persistGraphPhaseLinesForCurrentClient() });

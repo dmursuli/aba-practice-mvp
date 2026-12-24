@@ -65,6 +65,25 @@ test('97155 A → generate → B → regenerate retains full cumulative changes 
  h.change('B');await h.handleGenerate97155Note();await h.handleGenerate97155Note();
  assert.equal(client.note97155History.length,1);assert.equal(client.note97155History[0].id,id);assert.equal(client.note97155History[0].createdAt,created);assert.equal(client.note97155History[0].note,'A + B');
 });
+test('97155 cancellation protects the matching edited draft even when a different note is selected',async()=>{
+ const {h,client}=contextHarness();
+ h.change('A'); await h.handleGenerate97155Note();
+ client.note97155History[0].note='Clinician edits';
+ client.note97155History[0].providerSignature='Original signature';
+ h.change('B');
+ const before=structuredClone(client.note97155History);
+ h.selectedNoteHistoryEntry=()=>({status:'finalized',note:'Other note'});
+ let prompted=false;
+ h.window={confirm:()=>{prompted=true;return false;}};
+ vm.runInContext(source('confirmRegenerateNote'),h);
+ await h.handleGenerate97155Note();
+ assert.ok(prompted);
+ assert.deepEqual(structuredClone(client.note97155History),before);
+ h.window.confirm=()=>true;
+ await h.handleGenerate97155Note();
+ assert.equal(client.note97155History[0].providerSignature,'Original signature');
+ assert.equal(client.note97155History[0].note,'A + B');
+});
 test('97155 finalization closes context; later work leaves finalized and historical notes untouched',async()=>{
  const {h,client}=contextHarness();client.note97155History.push({id:'history',sessionId:'history',date:'2025-01-01',status:'finalized',note:'historical'});
  h.change('A');await h.handleGenerate97155Note();const record={...client.note97155History[0],status:'finalized',noteStatus:'finalized',finalized:true};

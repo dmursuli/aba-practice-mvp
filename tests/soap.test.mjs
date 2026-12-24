@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { reportSessionRecords } from "../public/report-utils.js";
+
+const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+function generator(name, state) {
+  const fn = app.match(new RegExp("function " + name + "\\([^\\n]*\\{[\\s\\S]*?^}", "m"))[0];
+  return vm.runInNewContext("(" + fn + ")", { formatDate: String, signatureBlock: () => "Signed", ...state });
+}
 import { test } from "node:test";
 import {
+  assessmentBehaviorFindings,
   format97155TargetChangeSummary,
   generateSoapNote,
   NO_97155_TARGET_CHANGES_STATEMENT,
@@ -106,8 +116,59 @@ test("97155 SOAP filter preserves legacy date-only treatment-plan changes for se
 test("97155 SOAP summary uses neutral language when no target changes occurred", () => {
   const text = format97155TargetChangeSummary(summarize97155TargetChanges([]));
 
-  assert.match(text, /The BCBA reviewed skill acquisition and behavior reduction data and implemented protocol modifications\./);
+  assert.doesNotMatch(text, /implemented protocol modifications/);
   assert.match(text, new RegExp(NO_97155_TARGET_CHANGES_STATEMENT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
+test("97155 generated SOAP limits behavior activity to the exact clinical visit and retains supervision", () => {
+  const context = { clientId: "c", sessionId: "s", serviceCode: "97155", sessionDate: "2025-04-01" };
+  const change = { ...context, type: "behavior-objectives-updated", behaviorName: "Aggression",
+    behaviorActivity: "revised criteria for STO 1 (80% reduction)" };
+  const planChangeLog = [change, { ...change, sessionId: "different", behaviorActivity: "Medication" },
+    { ...change, sessionDate: "2025-03-01", behaviorActivity: "Historical" },
+    { ...change, behaviorActivity: undefined, note: "Unverified mastery" }];
+  const note = generator("generate97155Note", {
+    planChangesFor97155Session, summarize97155TargetChanges, format97155TargetChangeSummary,
+    currentClient: () => ({ id: "c", planChangeLog }), readBcbaSessionDetails: () => ({
+      date: context.sessionDate, focus: "supervision", rbtPresent: true,
+      rbtFidelity: { percent: 100, yesCount: 1, total: 1, noItems: [] }
+    })
+  })(context);
+  assert.match(note, /O: .*revised criteria for STO 1 .*RBT session fidelity was 100%/);
+  assert.doesNotMatch(note, /Medication|Historical|Unverified mastery|implemented protocol modifications/);
+});
+
+test("97151 assessment uses saved criteria, confirmed decisions and scoped graph findings without implying procedures", () => {
+  const history = [1,2,3].flatMap(month => [1,8,15,22].map(day => {
+    const date = new Date(Date.UTC(2025, month - 1, day)).toISOString().slice(0,10);
+    return { id: date, clientId: "c", date, behaviors: [{ behaviorId: "b", frequency: 0 }] };
+  }));
+  const baseline = { value: 10, unit: "instances/session", start: "2024-12-01", end: "2024-12-31" };
+  const row = { label: "STO 1", id: "one", introduced: "2025-01-01", reduction: 80, months: 3, status: "Active" };
+  const behaviors = [{ id: "b", name: "Aggression", reductionObjectives: { version: 1, baseline, rows: [
+    row, { ...row, status: "Mastered", label: "STO 2", id: "two", verifiedBy: "bcba", mastered: "2025-03-31", baseline },
+    { ...row, status: "Mastered", label: "LTO", id: "three", mastered: "2025-03-30" }
+  ] } }];
+  const marker = { label: "Medication started", note: "Private dosage", date: "2025-01-15", phaseType: "environmental" };
+  const phases = { phaseMarkers: [marker, { ...marker, label: "Earlier", date: "2024-12-31" },
+    { ...marker, label: "Later", date: "2025-04-01" }, { ...marker, label: "Deleted", deleted: true }] };
+  const before = structuredClone({ behaviors, history, phases });
+  const note = generator("generate97151Note", {
+    assessmentBehaviorFindings, reportSessionRecords, reportForm: {}, state: { currentUser: {} },
+    FormData: class { get(key) { return { startDate: "2025-01-01", endDate: "2025-03-31" }[key]; } },
+    currentClient: () => ({ id: "c" }), currentSessions: () => history, filteredReportSessions: () => history,
+    currentReportSessionCounts: () => ({ reviewed: 12, completed: 0 }), reportTargetCount: () => 0,
+    clientPrograms: () => [], clientBehaviors: () => [], reportClinicalContext: () => ({ behaviors }),
+    snapshotPhaseConfig: () => phases, graphTrendKey: String, dateInputValue: () => "2025-04-01"
+  })();
+  assert.match(note, /O: .*Behavior-reduction findings/);
+  assert.match(note, /STO 1 — Active · Criterion met — Pending BCBA review/);
+  assert.match(note, /STO 2 — Mastered 2025-03-31/);
+  assert.doesNotMatch(note, /LTO — Mastered|protocol modification|Private dosage|Earlier|Later|Deleted|caused|implemented/i);
+  assert.match(note, /documented baseline 10 instances\/session/);
+  assert.match(note, /four-week level 0.0 instances\/session/);
+  assert.match(note, /graph annotation dated 2025-01-15: “Medication started”/);
+  assert.deepEqual({ behaviors, history, phases }, before);
 });
 
 test("97153 SOAP note generation still summarizes direct therapy sessions", () => {

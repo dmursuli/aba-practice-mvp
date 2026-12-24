@@ -1,3 +1,7 @@
+import { behaviorLevels } from "./report-behavior-levels.js";
+import { behaviorObjectiveReport } from "./report-behavior-objectives.js";
+import { clinicalPhaseOf } from "./charts.js";
+import { validReportDate } from "./report-utils.js";
 import { skillObservationValue, skillGraphMeasurement, skillIntroductionDates } from "./skill-graph-measurements.js";
 export function generateSoapNote(session, lookups, client = {}) {
   const clientName = lookups.clientName(session.clientId);
@@ -71,11 +75,50 @@ export function generateSoapNote(session, lookups, client = {}) {
   ].join("\n");
 }
 
-export const NO_97155_TARGET_CHANGES_STATEMENT = "No skill acquisition target changes were documented for this protocol modification session.";
+// Assessment findings are read from report-period records, never from a
+// protocol session's change log. Keep free-text clinical notes out of SOAP.
+export function assessmentBehaviorFindings({ behaviors, history, clientId, start, end, today, phaseConfig }) {
+  if (!validReportDate(start) || !validReportDate(end) || end < start) return "";
+  const configs = new Map(behaviors.map(item => [item.id, phaseConfig(item.id)]));
+  const levels = behaviorLevels(history, end, configs);
+  const report = behaviorObjectiveReport({ behaviors, history, clientId, start, end, today, levels,
+    phaseConfig: id => configs.get(id) });
+  const findings = report.details.map(item => item.name + " objectives: " +
+    item.objectives.map(row => row.label + " — " + row.progress).join("; ") + ".");
+  for (const behavior of behaviors) {
+    const info = [];
+    const [baseline, , , current] = levels.get(behavior.id);
+    const reference = behavior.reductionObjectives?.baseline;
+    if (reference && validReportDate(reference.end) && reference.end <= end) {
+      info.push(`documented baseline ${reference.value} ${reference.unit} (${reference.start} to ${reference.end})`);
+    } else if (baseline.count) {
+      info.push(`baseline ${baseline.average} instances/session (${baseline.start} to ${baseline.end})`);
+    }
+    if (current.count && current.end >= start) {
+      info.push(`four-week level ${current.average} instances/session (${current.start} to ${current.end}, n=${current.count})`);
+    }
+    for (const line of configs.get(behavior.id).phaseMarkers || []) {
+      if (!["environmental", "environmentalChange"].includes(line.phaseType) || line.hidden || line.deleted
+        || line.historicalDecision || line.effectiveAt || clinicalPhaseOf(line) || !line.label
+        || !validReportDate(line.date) || line.date < start || line.date > end) continue;
+      info.push(`graph annotation dated ${line.date}: “${line.label}”`);
+    }
+    if (info.length) findings.push(behavior.name + ": " + info.join("; ") + ".");
+  }
+  return findings.length ? " Behavior-reduction findings from the record include the following. " + findings.join(" ") : "";
+}
+
+export const NO_97155_TARGET_CHANGES_STATEMENT = "No skill acquisition target changes were documented for this session.";
 
 export function planChangesFor97155Session(planChangeLog = [], sessionContext = "") {
   const context = normalize97155SessionContext(sessionContext);
-  const entries = Array.isArray(planChangeLog) ? planChangeLog : [];
+  const entries = (Array.isArray(planChangeLog) ? planChangeLog : []).filter(change => {
+    if (!["behavior-objectives-updated", "behavior-graph-activity"].includes(change?.type)) return true;
+    // No date-only fallback or reconstruction from today's plan.
+    return change.behaviorActivity && context.sessionId && change.sessionId === context.sessionId
+      && context.clientId && change.clientId === context.clientId && change.serviceCode === "97155"
+      && validReportDate(context.date) && change.sessionDate === context.date;
+  });
   if (context.sessionId) {
     return entries.filter((change) => (
       matches97155Client(change, context.clientId)
@@ -102,6 +145,7 @@ export function summarize97155TargetChanges(changes = []) {
     targetsModified: [],
     targetsRemoved: [],
     behaviorChanges: [],
+    behaviorActivity: [],
     protocolModifications: []
   };
 
@@ -163,6 +207,10 @@ export function summarize97155TargetChanges(changes = []) {
       addUnique(summary.targetsRemoved, targetLabel);
       return;
     }
+    if (type === "behavior-objectives-updated" || type === "behavior-graph-activity") {
+      if (change.behaviorActivity) addUnique(summary.behaviorActivity, change.behaviorName + ": " + change.behaviorActivity);
+      return;
+    }
     if (type.startsWith("behavior-")) {
       addUnique(summary.behaviorChanges, modificationLabel || targetLabel || programLabel);
       return;
@@ -188,9 +236,8 @@ export function summarize97155TargetChanges(changes = []) {
 }
 
 export function format97155TargetChangeSummary(summary = {}) {
-  const sentences = [
-    "The BCBA reviewed skill acquisition and behavior reduction data and implemented protocol modifications."
-  ];
+  const sentences = [];
+  if (summary.behaviorActivity?.length) sentences.push("Behavior-reduction activity documented for this session: " + summary.behaviorActivity.join(". ") + ".");
   if (summary.clinicalObservations?.length) sentences.push(`Recorded clinical data: ${summary.clinicalObservations.join("; ")}`);
   if (summary.phaseTransitions?.length) sentences.push(`Program phases: ${summary.phaseTransitions.join("; ")}`);
   if (summary.programsIntroduced?.length) {
