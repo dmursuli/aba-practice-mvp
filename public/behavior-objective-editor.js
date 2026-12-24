@@ -1,6 +1,6 @@
 import { objectiveTemplate, objectiveTarget, objectiveWording } from "./behavior-objectives.js";
 
-export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, save }) {
+export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluations, save }) {
   const plan = behavior.reductionObjectives || { version: 0, rows: [] };
   const base = plan.baseline || {};
   const dialog = document.createElement("dialog");
@@ -15,6 +15,14 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       <label>Reference start<input name="start" type="date" value="${base.start || ""}"></label>
       <label>Reference end<input name="end" type="date" value="${base.end || ""}"></label>
     </div>
+    <label>Minimum monthly coverage for this behavior (screening only)
+      <select name="minimumSegments">${[1, 2, 3, 4].map(n =>
+        `<option value="${n}" ${n === (plan.minimumSegments ?? 4) ? "selected" : ""}>${n} of 4 segments${n === 4 ? " (default)" : ""}</option>`).join("")}</select>
+    </label>
+    <p class="muted">Read-only screening uses saved criteria and complete calendar months after baseline.
+      One or more observed sessions counts toward each segment (days 1–7, 8–14, 15–21 and 22–end).
+      Changes to saved criteria take effect on the save date (UTC).
+      Shows the latest qualifying period or the latest available window. Historical results do not change verified decisions.</p>
     <p>Mastery is clinician-verified. Saved mastery decisions are locked. Copy a row to introduce revised criteria.</p>
     <div class="button-row">
       <button type="button" class="secondary-button" data-template>Append standard template (5 STOs + 1 LTO)</button>
@@ -59,6 +67,31 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     </td></tr>`;
     const [label, reduction, months, status, introduced, mastered, wording, verify] = body.querySelectorAll("input,select,textarea");
     const limit = body.querySelector("[data-limit]");
+    const result = evaluations?.get(id);
+    if (!locked && saved && plan.version > 1 && row.revisionEffective === undefined) {
+      body.rows[1].cells[0].insertAdjacentHTML("beforeend",
+        `<label>Documented revision effective date (leave blank if unknown)<input type="date" data-effective max="${today}"></label>`);
+    }
+    const effective = body.querySelector("[data-effective]");
+    const summary = document.createElement("p");
+    body.rows[1].cells[0].append(summary);
+    if (!result) {
+      summary.textContent = saved ? "Insufficient data — full history unavailable." : "Insufficient data — save and reopen to evaluate.";
+    } else {
+      const heading = document.createElement("strong");
+      heading.textContent = result.status;
+      summary.append(heading, " · Required coverage " + result.minimumSegments + " of 4 segments per month");
+      if (row.revisionEffective) summary.append(" · Criteria effective " + row.revisionEffective);
+      if (result.reason) summary.append(" · " + result.reason);
+      else {
+        summary.append(" · " + result.start + " to " + result.end);
+        for (const month of result.months) {
+          const average = month.average === null ? "—" : Number(month.average.toFixed(4));
+          summary.append(document.createElement("br"), month.date.slice(0, 7) + " · Average " + average
+            + " · Observed sessions " + month.count + (month.covered ? "" : " · Incomplete coverage"));
+        }
+      }
+    }
     if (locked) {
       body.querySelectorAll("input,select,textarea").forEach(field => field.disabled = true);
       limit.textContent = row.target === null ? "—" : row.target + " " + row.baseline.unit;
@@ -69,10 +102,13 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     let generated = row.generated ?? !row.wording;
     const read = () => ({ id, label: label.value, reduction: reduction.valueAsNumber, months: months.valueAsNumber,
       wording: wording.value, generated, status: status.value, introduced: introduced.value,
-      mastered: mastered.value, confirmed: verify.checked });
+      mastered: mastered.value, confirmed: verify.checked, documentedEffective: effective?.value });
     function update(regenerate) {
       const criteria = read();
       const reference = baseline();
+      if (saved && (regenerate || criteria.introduced !== row.introduced || criteria.wording !== row.wording)) {
+        summary.textContent = "Insufficient data — save and reopen to evaluate edited criteria.";
+      }
       const target = objectiveTarget(reference, criteria.reduction);
       limit.textContent = target === null ? "—" : target + " " + reference.unit;
       if (regenerate && generated && Number.isFinite(criteria.reduction) && Number.isFinite(criteria.months)) {
@@ -91,11 +127,14 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     };
     body.querySelector("[data-generate]").onclick = () => { generated = true; update(true); };
     if (!saved) body.querySelector("[data-action]").onclick = () => { drafts.delete(body); body.remove(); };
-    drafts.set(body, { read, update });
+    drafts.set(body, { read, update, summary });
     update(!saved);
   }
 
   plan.rows.forEach(row => append(row, true));
+  form.elements.minimumSegments.onchange = () => drafts.forEach(draft => {
+    if (draft.summary) draft.summary.textContent = "Insufficient data — save and reopen to evaluate coverage changes.";
+  });
   form.querySelector(".objective-baseline").oninput = () => drafts.forEach(draft => draft.update?.(true));
   form.querySelector("[data-template]").onclick = () => objectiveTemplate().forEach(row => append(row));
   form.querySelector("[data-add]").onclick = () => append({ label: "STO", months: 3, status: "Active" });
@@ -108,7 +147,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     form.inert = true;
     dialog.oncancel = event => event.preventDefault();
     try {
-      await save({ version: plan.version, baseline: baseline(), rows: Array.from(drafts.values(), draft => draft.read()) });
+      await save({ version: plan.version, minimumSegments: Number(form.elements.minimumSegments.value), baseline: baseline(), rows: Array.from(drafts.values(), draft => draft.read()) });
       dialog.close();
     } catch (error) {
       form.querySelector("[role=alert]").textContent = error.message;

@@ -1,3 +1,4 @@
+import { evaluateObjectives } from "./behavior-objective-evaluation.js";
 import { openObjectiveEditor } from "./behavior-objective-editor.js";
 import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
@@ -11423,8 +11424,20 @@ async function handlePlanClick(event) {
     const id = objectives.dataset.behaviorObjectives;
     const behavior = clientBehaviors().find(item => item.id === id);
     if (!clientId || !behavior) return;
+    const today = dateInputValue();
+    let evaluations;
+    if (behavior.reductionObjectives?.rows.length) {
+      objectives.disabled = true;
+      const loaded = await ensureClientSessionsLoaded(clientId);
+      objectives.disabled = false;
+      if (currentClient()?.id !== clientId || currentView() !== "plan") return;
+      if (loaded && !state.sessionsLoadedHasMore) {
+        evaluations = evaluateObjectives(behavior, currentSessions(), currentClient(),
+          graphPhaseConfig(graphTrendKey("behavior", id)), today);
+      }
+    }
     return openObjectiveEditor(behavior, {
-      escapeHtml, cryptoId, today: dateInputValue(),
+      escapeHtml, cryptoId, today, evaluations,
       async save(edit) {
         if (state.planSavePromise) await state.planSavePromise;
         if (currentClient()?.id !== clientId) throw new Error("Reopen the original client’s plan.");

@@ -33,7 +33,9 @@ test("plan saves persist edited criteria, custom wording and legacy objectives w
   assert.equal(first.reductionObjectives.baseline, null);
   const changed = { ...row, reduction: 70, months: 2, status: "On hold", wording: "Edited criterion" };
   const updated = save(first, [changed, { ...row, id: "new", status: "Discontinued" }]);
-  assert.deepEqual(updated.reductionObjectives.rows[0], { ...changed, generated: false });
+  const { revisionEffective, ...edited } = updated.reductionObjectives.rows[0];
+  assert.match(revisionEffective, /^\d{4}-\d{2}-\d{2}$/);
+  assert.deepEqual(edited, { ...changed, generated: false });
   assert.equal(updated.reductionObjectives.rows[1].status, "Discontinued");
   assert.deepEqual(updated.objectives, behavior.objectives);
   assert.deepEqual(updated.reductionObjectives.baseline, baseline);
