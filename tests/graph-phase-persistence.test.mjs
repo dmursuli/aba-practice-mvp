@@ -163,3 +163,68 @@ test("behavior event form uses scoped persistence and protects clinical records 
   assert.equal(profile.graphPhaseLines[key][0].id,"tx");
   assert.equal(profile.graphPhaseLines["behavior:c"][0].id,"other");
 });
+
+test("Treatment Plan popup delegates event edits, redraws saved markers and clears stale controls", async () => {
+  const key = "behavior:b", frames = [], draws = [], handlers = {};
+  const ui = view({ graphPhaseLines: { [key]: [line("tx", "2026-12-10")] } }, async (id, store, scope) => {
+    assert.equal(scope, key);
+    return { id, profile: { graphPhaseLines: structuredClone(store) } };
+  });
+  const button = { disabled: false };
+  const analysis = { innerHTML: "", contains: control => control === button && analysis.innerHTML.includes(key) };
+  Object.assign(ui, {
+    programGraphModal: { addEventListener(type, fn) { handlers[type] = fn; }, querySelector: () => null,
+      classList: { add(){}, remove(){} }, setAttribute(){} },
+    programGraphModalCanvas: { dataset: {} }, programGraphModalTitle: {}, programGraphModalSubtitle: {},
+    programGraphModalLegend: null, programGraphModalAnalysis: analysis, requestAnimationFrame: fn => frames.push(fn),
+    currentSessions: () => [], buildBehaviorChart: id => ({ behavior: { name: id }, series: [] }),
+    behaviorMeasurementGate: () => ({}), trendLineEnabled: () => false,
+    drawBehaviorMeasurementChart: (_canvas, _series, config) => draws.push(config),
+    buildBehaviorMeasurementAnalysis: () => ({}), renderGraphAnalysisMarkup: () => "<p>Analysis</p>",
+    clinicalPhaseOf, behaviorPhaseRecords, formatGraphDate, currentPlanChangeDate: () => "2026-12-15",
+    escapeHtml: String, canEditClinical: () => true, graphsMessage: {}, funderExportStatus: null,
+    cryptoId: () => "med", markReportDraftDirty(){}, rerenderGraphSurfaces(){}, window: {confirm: () => true},
+    FormData: class { constructor(form) { return form.values; } }, phaseLineSeriesFromPanel: () => []
+  });
+  for (const name of ["openBehaviorGraphModal", "closeProgramGraphModal", "graphTrendKey", "graphPhaseConfig",
+    "graphPhaseMarkers", "customPhaseLinesForGraph", "setCustomPhaseLinesForGraph", "graphPhaseLineMeta",
+    "handleGraphPhaseLineSubmit", "handleGraphPhaseLineClick", "renderCustomPhaseLineManager",
+    "selectTreatmentPhaseRecord", "treatmentPhaseRecordForGraph", "graphTreatmentPhaseLine", "persistGraphPhaseLineUiChange"]) {
+    vm.runInContext(app.match(new RegExp("^(?:async )?function "+name+"\\([^\\n]*\\{[\\s\\S]*?^}", "m"))[0], ui);
+  }
+  vm.runInContext(app.match(/programGraphModal\?\.addEventListener\("\w+", handleGraphPhaseLine\w+\);/g).join("\n"), ui);
+  const submit = (label, id = "") => handlers.submit({ preventDefault(){}, target: { closest: () => ({
+    dataset: { phaseLineForm: key }, querySelector: () => button,
+    values: new Map([["phaseLineDate","2026-12-15"],["phaseLineLabel",label],["phaseLineId",id]])
+  }) } });
+  ui.openBehaviorGraphModal("b");
+  frames.shift()();
+  assert.match(analysis.innerHTML, /Analysis[\s\S]*behavior:b[\s\S]*Add Event Marker/);
+  await submit("Medication started");
+  frames.shift()();
+  assert.equal(draws.at(-1).phaseMarkers[0].label, "Medication started");
+  const mount = { closest: () => null };
+  const edit = {dataset: {editPhaseLine:key, phaseLineId:"med"}, closest: () => mount};
+  await handlers.click({target: {closest: selector => selector.startsWith("[data-edit-phase-line]") ? edit : null}});
+  assert.match(mount.outerHTML, /Medication started[\s\S]*Save Event Marker/);
+  await submit("Updated event", "med");
+  frames.shift()();
+  assert.equal(draws.at(-1).phaseMarkers[0].label, "Updated event");
+  button.dataset = { deletePhaseLine:key, phaseLineId:"med" };
+  await handlers.click({target: {closest: selector => selector === "[data-delete-phase-line]" ? button : null}});
+  frames.shift()();
+  assert.equal(draws.at(-1).phaseMarkers.length, 0);
+  assert.ok(draws.every(draw => draw.treatmentPhaseLine.id === "tx"));
+  ui.openBehaviorGraphModal("b");
+  ui.openBehaviorGraphModal("c");
+  frames.shift()();
+  assert.equal(analysis.innerHTML, "");
+  frames.shift()();
+  assert.match(analysis.innerHTML, /behavior:c/);
+  assert.doesNotMatch(analysis.innerHTML, /behavior:b/);
+  ui.openBehaviorGraphModal("b");
+  ui.closeProgramGraphModal();
+  frames.shift()();
+  assert.equal(analysis.innerHTML, "");
+  assert.equal(draws.length, 5);
+});

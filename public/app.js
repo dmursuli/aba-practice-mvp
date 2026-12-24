@@ -1401,6 +1401,8 @@ function bindEvents() {
   planReview.addEventListener("change", handlePlanStatusChange);
   planReview.addEventListener("click", handlePlanClick);
   programGraphModal?.addEventListener("click", handleProgramGraphModalClick);
+  programGraphModal?.addEventListener("click", handleGraphPhaseLineClick);
+  programGraphModal?.addEventListener("submit", handleGraphPhaseLineSubmit);
   saveSoapDraftButton?.addEventListener("click", handleSaveSoapDraft);
   finalizeButton.addEventListener("click", handleFinalize);
   amendSoapNoteButton?.addEventListener("click", handleAmendSoapNote);
@@ -11664,6 +11666,8 @@ function openProgramGraphModal(programId, historicalOnly = false, selection = { 
   const chartSettings = skillChartSettings(chart);
   const graphKey = graphTrendKey("skill", programId);
   const phaseConfig = graphPhaseConfig(graphKey, chart.series, masteryMarkersForProgram(program.id));
+  delete programGraphModalCanvas.dataset.behaviorChart;
+  if (programGraphModalAnalysis) programGraphModalAnalysis.innerHTML = "";
   programGraphModalCanvas.dataset.programChart = programId;
   programGraphModalTitle.textContent = program.name;
   programGraphModalSubtitle.textContent = `${program.domain || "General"} · ${graphDisplayRangeLabel(range)}${chart.series.length ? ` - ${chart.series.length} target graph${chart.series.length === 1 ? "" : "s"}` : ""}`;
@@ -11845,6 +11849,8 @@ function openBehaviorGraphModal(behaviorId) {
   const graphKey = graphTrendKey("behavior", behaviorId);
   const phaseConfig = graphPhaseConfig(graphKey, chart.series);
   delete programGraphModalCanvas.dataset.programChart;
+  programGraphModalCanvas.dataset.behaviorChart = behaviorId;
+  if (programGraphModalAnalysis) programGraphModalAnalysis.innerHTML = "";
   programGraphModalTitle.textContent = chart.behavior.name;
   const measurement = behaviorMeasurementGate(chart.series).type;
   programGraphModalSubtitle.textContent = measurement ? `Behavior reduction - ${behaviorMeasurementLabel(measurement)}` : "Behavior reduction";
@@ -11852,6 +11858,7 @@ function openBehaviorGraphModal(behaviorId) {
   programGraphModal.classList.remove("hidden");
   programGraphModal.setAttribute("aria-hidden", "false");
   requestAnimationFrame(() => {
+    if (programGraphModalCanvas.dataset.behaviorChart !== behaviorId) return;
     drawBehaviorMeasurementChart(programGraphModalCanvas, chart.series, {
       yStep: 1,
       yLabel: "frequency",
@@ -11875,12 +11882,13 @@ function openBehaviorGraphModal(behaviorId) {
         }),
         graphKey,
         { reportField: "progressSummary" }
-      );
+      ) + renderCustomPhaseLineManager(graphKey, chart.series);
     }
   });
 }
 
 function closeProgramGraphModal() {
+  delete programGraphModalCanvas.dataset.behaviorChart;
   delete programGraphModalCanvas.dataset.programChart;
   programGraphModal.classList.add("hidden");
   programGraphModal.setAttribute("aria-hidden", "true");
@@ -13148,6 +13156,11 @@ async function persistGraphPhaseLineUiChange({ successMessage = "", failureMessa
     if (successMessage && graphsMessage) {
       graphsMessage.textContent = successMessage;
       if (funderExportStatus) funderExportStatus.textContent = successMessage;
+    }
+    // A close or graph switch detaches the original control during an in-flight save.
+    const behaviorId = programGraphModalCanvas?.dataset.behaviorChart;
+    if (behaviorId && control && programGraphModalAnalysis?.contains(control)) {
+      openBehaviorGraphModal(behaviorId);
     }
     rerenderGraphSurfaces();
     return true;
