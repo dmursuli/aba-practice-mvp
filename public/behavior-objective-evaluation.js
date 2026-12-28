@@ -221,17 +221,21 @@ function treatmentStart(config, today) {
 
 // Reconstructed dates constrain screening only. Never write them to introduced.
 export function objectiveProgression(behavior, sessions, client, config, today) {
+  return objectiveSchedule(behavior, sessions, client, config, today).evaluations;
+}
+
+export function objectiveSchedule(behavior, sessions, client, config, today) {
   const results = new Map();
   const plan = behavior.reductionObjectives;
-  if (!plan?.rows.length) return results;
   const transition = treatmentStart(config, today);
+  if (!plan?.rows.length) return { evaluations: results, nextStart: transition };
   let previousDate = "";
   let blocked = false;
   for (const [index, row] of plan.rows.entries()) {
     const locked = row.status === "Mastered";
     const minimumSegments = (locked ? row : plan).minimumSegments ?? 4;
     const boundary = index ? previousDate : transition;
-    const effective = locked ? row.effectiveDate || "" : blocked ? "" : boundary;
+    const effective = (locked && row.effectiveDate) || (blocked ? "" : boundary);
     const result = { status: locked ? "Mastered" : "Pending", minimumSegments, months: [],
       effective, transition, suggested: "", reason: "" };
     if (locked) {
@@ -248,6 +252,7 @@ export function objectiveProgression(behavior, sessions, client, config, today) 
     } else {
       if (blocked) result.reason = "Awaiting verified mastery of the preceding objective.";
       else if (!effective) result.reason = "Treatment transition unavailable.";
+      else if (!sessions) result.reason = "Full history unavailable.";
       else if (row.status !== "Active") result.reason = row.status;
       else if (row.introduced && !validReportDate(row.introduced)) result.reason = "Check introduction date.";
       else {
@@ -270,5 +275,5 @@ export function objectiveProgression(behavior, sessions, client, config, today) 
     }
     results.set(row.id, result);
   }
-  return results;
+  return { evaluations: results, nextStart: previousDate };
 }

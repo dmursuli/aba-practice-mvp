@@ -1,5 +1,5 @@
 import { behaviorObjectiveReport, renderBehaviorObjectives } from "./report-behavior-objectives.js";
-import { objectiveProgression, objectiveBaselineCandidate } from "./behavior-objective-evaluation.js";
+import { objectiveSchedule, objectiveBaselineCandidate } from "./behavior-objective-evaluation.js";
 import { openObjectiveEditor } from "./behavior-objective-editor.js";
 import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
@@ -11475,15 +11475,12 @@ async function handlePlanClick(event) {
     const loaded = await ensureClientSessionsLoaded(clientId);
     objectives.disabled = false;
     if (currentClient()?.id !== clientId || currentView() !== "plan") return;
-    let evaluations, candidate;
-    if (loaded && !state.sessionsLoadedHasMore) {
-      const config = graphPhaseConfig(graphTrendKey("behavior", id));
-      const sessions = currentSessions();
-      candidate = objectiveBaselineCandidate(sessions, clientId, id, config, today);
-      evaluations = objectiveProgression(behavior, sessions, currentClient(), config, today);
-    }
+    const config = graphPhaseConfig(graphTrendKey("behavior", id));
+    const sessions = loaded && !state.sessionsLoadedHasMore ? currentSessions() : null;
+    const candidate = sessions && objectiveBaselineCandidate(sessions, clientId, id, config, today);
+    const { evaluations, nextStart } = objectiveSchedule(behavior, sessions, currentClient(), config, today);
     return openObjectiveEditor(behavior, {
-      escapeHtml, cryptoId, today, evaluations, candidate, canVerify: state.currentUser.role === "bcba",
+      escapeHtml, cryptoId, today, evaluations, nextStart, candidate, canVerify: state.currentUser.role === "bcba",
       async save(edit) {
         if (state.planSavePromise) await state.planSavePromise;
         if (currentClient()?.id !== clientId) throw new Error("Reopen the original client’s plan.");

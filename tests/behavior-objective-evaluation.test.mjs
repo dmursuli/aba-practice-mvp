@@ -2,7 +2,7 @@ import test from "node:test";
 import { sanitizeBehaviors } from "../lib/behavior-objectives.mjs";
 import assert from "node:assert/strict";
 import { objectiveTemplate } from "../public/behavior-objectives.js";
-import { evaluateObjectives, objectiveProgression } from "../public/behavior-objective-evaluation.js";
+import { evaluateObjectives, objectiveProgression, objectiveSchedule } from "../public/behavior-objective-evaluation.js";
 
 const baseline = { value: 10, unit: "instances/session", start: "2023-12-01", end: "2023-12-31" };
 const row = { id: "one", label: "STO 1", introduced: "2024-01-01", months: 3, reduction: 80, status: "Active" };
@@ -323,4 +323,26 @@ test("later documentation cannot replace the proposed predecessor date or credit
   assert.equal(next.start,"2024-10-04");
   assert.equal(next.suggested,"2025-01-03");
   assert.equal(second.introduced,"2024-09-20");
+});
+
+test("start dates for new and legacy rows use only a treatment boundary or reliable confirmed mastery", () => {
+  const b = sequence();
+  const config = { phaseMarkers:[transition] };
+  const schedule = () => objectiveSchedule(b, null, client, config, "2025-07-01");
+  const plan = b.reductionObjectives;
+  plan.rows = [];
+  assert.equal(schedule().nextStart,transition.date);
+  const historical = { ...row, introduced:"2023-12-15", status:"Mastered", verifiedBy:"bcba",
+    verifiedAt:"2025-01-15T12:00:00Z", mastered:"2024-04-03" };
+  plan.rows.push(historical);
+  const original = structuredClone(plan);
+  assert.equal(schedule().evaluations.get(row.id).effective,transition.date);
+  assert.equal(schedule().nextStart,historical.mastered);
+  assert.deepEqual(plan,original);
+  plan.rows.push({ ...row, id:"two", introduced:"2024-05-01" });
+  assert.equal(schedule().evaluations.get("two").effective,historical.mastered);
+  assert.equal(schedule().evaluations.get("two").suggested,"");
+  assert.equal(schedule().nextStart,"");
+  historical.verifiedBy = "";
+  assert.equal(schedule().evaluations.get("two").effective,"");
 });

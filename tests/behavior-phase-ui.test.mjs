@@ -19,7 +19,7 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   historical.profile.graphPhaseLines = { "behavior:b": [{ date:"2024-06-04", label:"Treatment", phaseType:"treatment" }] };
   historical.behaviors[0].reductionObjectives = { version:1, minimumSegments:1,
     baseline:{ value:10, unit:"instances/session", start:"2023-12-01", end:"2023-12-31" },
-    rows:[1,2].map(n=>({ id:String(n), label:"STO "+n, wording:"Reduce "+n, introduced:"", status:"Active", months:3, reduction:20*n })) };
+    rows:[1,2].map(n=>({ id:String(n), label:"STO "+n, wording:"Reduce "+n, introduced:n===1?"2024-05-23":"2024-09-04", status:"Active", months:3, reduction:20*n })) };
   for (let month=1;month<=6;month++) sessions.push({ id:"past"+month, clientId:historical.id, date:"2024-"+String(month+5).padStart(2,"0")+"-04",
     agency:client.agency, serviceType:"97153", programs:[], behaviors:[{behaviorId:"b",frequency:0}] });
   await writeFile(process.env.DB_PATH,JSON.stringify({clients:[client,historical],sessions,users:[],auditLog:[]}));
@@ -135,7 +135,7 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
 
   await open("plan");
   const objectives = page.locator('[data-behavior-objectives="b"]');
-  const dialog = page.locator(".objective-editor");
+  const dialog = page.locator(".objective-editor[open]");
   await objectives.click();
   await dialog.getByText(/Baseline unavailable/).waitFor();
   await dialog.locator("[data-cancel]").click();
@@ -149,6 +149,8 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   assert.deepEqual(await dialog.locator(".objective-baseline input").evaluateAll(fields=>fields.map(f=>f.value)),
     ["1","instances/session",date(3),date(2)]);
   await dialog.locator("[data-template]").click();
+  assert.deepEqual(await dialog.locator("[data-start-date]").allTextContents(),
+    [date(1)+" · Proposed", ...Array(5).fill("Pending")]);
   assert.deepEqual(await dialog.locator("[data-limit]").allTextContents(),
     [0.8,0.6,0.4,0.2,0.05,0].map(n=>n+" instances/session"));
   assert.match(await dialog.locator("textarea").nth(3).inputValue(),/no more than 0.2 instances per session/);
@@ -189,24 +191,23 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
     const verify = dialog.getByRole("checkbox",{name:/Confirm mastery/});
     assert.equal(await verify.count(),1);
     assert.equal(await verify.isChecked(),false);
-    const introduced = dialog.getByLabel("Date introduced").first();
-    assert.equal(await introduced.inputValue(),"");
-    assert.equal(await introduced.isVisible(),false);
+    const starts = dialog.locator("[data-start-date]");
+    assert.equal(await dialog.getByRole("columnheader",{name:"Start Date"}).count(),1);
+    assert.equal(await dialog.getByText("Add documented date").count(),0);
+    assert.equal(await dialog.getByLabel("Date introduced").count(),0);
+    assert.equal(await starts.locator("input,button,select").count(),0);
+    assert.doesNotMatch(await dialog.innerText(),/2024-05-23/);
+    assert.deepEqual(await starts.allTextContents(),["2024-06-04 · Proposed","Pending"]);
     await verify.check();
-    await dialog.getByText("Add documented date").first().click();
-    await introduced.fill("2024-12-28");
-    assert.equal(await dates.first().inputValue(),"");
-    assert.equal(await verify.count(),0);
-    assert.equal(await dialog.getByText(/Suggested mastery date/).count(),0);
-    await dialog.locator("[data-cancel]").click();
-    await objectives.click();
-    await verify.check();
+    assert.equal(await starts.last().textContent(),"Pending");
     await submit.click();
     await dialog.getByText(/Suggested mastery date 2024-12-03/).waitFor();
-    assert.match(await dialog.locator("tbody").last().innerText(),/Proposed effective date \(reconstructed\) 2024-09-03/);
-    assert.equal(await dialog.getByLabel("Date introduced").first().inputValue(),"");
+    assert.deepEqual(await starts.allTextContents(),["2024-06-04 · Confirmed","2024-09-03 · Proposed"]);
+    assert.match(await dialog.locator("tbody").last().innerText(),/First qualifying period 2024-09-04 to 2024-12-03/);
     const after = await db();
     const rows = after.clients.find(c=>c.id==="history").behaviors[0].reductionObjectives.rows;
+    assert.deepEqual(rows.map(row=>row.introduced),["2024-05-23","2024-09-04"]);
+    assert.equal(rows[0].effectiveDate,"2024-06-04");
     assert.equal(rows[0].mastered,"2024-09-03");
     assert.equal(rows[1].status,"Active");
     assert.equal(rows[1].mastered,undefined);
