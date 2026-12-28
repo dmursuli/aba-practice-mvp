@@ -9,10 +9,16 @@ import { objectiveBaselineCandidate } from "../public/behavior-objective-evaluat
 const behavior = { id: "b", name: "aggression", status: "active", objectives: ["Legacy goal"] };
 const baseline = { value: 10, unit: "instances/session", start: "2023-01-01", end: "2023-01-31" };
 const row = { ...objectiveTemplate()[3], id: "four", introduced: "2023-02-01", wording: "Original criterion" };
-const verified = { ...row, status: "Mastered", mastered: "2023-05-01", confirmed: true };
+const verified = { ...row, status: "Mastered", mastered: "2023-04-30", proposedEffective: "2023-02-01", confirmed: true };
 function save(previous, rows, reference = baseline, version = previous.reductionObjectives?.version ?? 0) {
   const payload = { ...previous, objectiveEdit: { version, rows, baseline: reference } };
-  return sanitizeBehaviors([payload], [previous], { id: "clinician" })[0];
+  return sanitizeBehaviors([payload], [previous], { id: "clinician", role: "bcba" }, {
+    client: { id: "c", profile: { graphPhaseLines: { "behavior:b": [{ date: "2023-02-01", phaseType: "treatment" }] } } },
+    sessions: [2,3,4].flatMap(month => [1,8,15,22].map(day => {
+      const date = new Date(Date.UTC(2023, month-1, day)).toISOString().slice(0,10);
+      return { id: date, clientId: "c", date, behaviors: [{ behaviorId: "b", frequency: 2 }] };
+    }))
+  })[0];
 }
 
 function visit(day, entry, extra = {}) {
@@ -47,9 +53,9 @@ test("unsupported and ambiguous observations do not supply a baseline or dilute 
 });
 
 test("acceptance rejects stale observations and preserves frozen mastery and custom wording", () => {
-  const previous = save(behavior,[verified,{...row,id:"active"}]);
+  const previous = save(save(behavior,[row]),[verified,{...row,id:"active"}]);
   const sessions = [visit(1,{phase:"baseline",frequency:6})];
-  const edit = {version:1,baseline:candidate(sessions),rows:[{id:"four"},{...row,id:"active"}]};
+  const edit = {version:2,baseline:candidate(sessions),rows:[{id:"four"},{...row,id:"active"}]};
   const submit = () => sanitizeBehaviors([{...previous,objectiveEdit:edit}],[previous],{id:"clinician"},
     {client:{id:"c",profile:{}},sessions})[0].reductionObjectives;
   assert.throws(submit,/accept the calculated baseline/);
@@ -100,15 +106,15 @@ test("clinician confirmation and a valid explicit date are required for historic
     { mastered: "2023-02-29" }, { mastered: "2023-01-01" }, { mastered: "2999-01-01" }]) {
     assert.throws(() => save(behavior, [{ ...verified, ...change }]), /Verify mastery/);
   }
-  const saved = save(behavior, [{ ...verified, verifiedBy: "other" }]).reductionObjectives.rows[0];
+  const saved = save(save(behavior, [row]), [{ ...verified, verifiedBy: "other" }]).reductionObjectives.rows[0];
   assert.equal(saved.verifiedBy, "clinician");
   assert.ok(Date.parse(saved.verifiedAt));
-  assert.equal(saved.mastered, "2023-05-01");
+  assert.equal(saved.mastered, "2023-04-30");
   assert.equal(saved.target, 2);
 });
 
 test("verified decisions survive revised criteria, changed baselines, retirement and stale plan saves", () => {
-  const first = save(behavior, [verified]);
+  const first = save(save(behavior, [row]), [verified]);
   const history = structuredClone(first.reductionObjectives.rows[0]);
   const revised = { ...row, wording: "New criterion", reduction: 90, months: 4 };
   const next = save(first, [revised, { ...revised, id: "revision" }], { ...baseline, value: 20 });

@@ -4,6 +4,7 @@ import { objectiveTarget } from "./behavior-objectives.js";
 import { reportSessionRecords, validReportDate } from "./report-utils.js";
 
 const insufficient = "Insufficient data";
+const awaitingReview = "Criterion met — Pending BCBA review";
 
 function excluded(record) {
   return record.deleted || record.deletedAt || record.discarded || record.discardedAt
@@ -28,19 +29,35 @@ function monthDate(index, day = 1) {
   return new Date(Date.UTC(Math.floor(index / 12), index % 12, day)).toISOString().slice(0, 10);
 }
 
+function shiftDay(date, days) {
+  return new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
+}
+
+// Clamp each anniversary independently so February never shifts later intervals.
+function intervalStart(index, day) {
+  if (day <= 28) return monthDate(index, day);
+  const last = monthDate(index + 1, 0);
+  return day >= Number(last.slice(8)) ? last : monthDate(index, day);
+}
+
+function intervalIndex(date, day) {
+  const index = monthIndex(date);
+  return day === 1 || date >= intervalStart(index, day) ? index : index - 1;
+}
+
 // One value per visit and measure. Collapse running counters without counting
 // repeated saves as independent observations. Never sum percentages.
-function* objectiveVisits(sessions, clientId, behaviorId, phases, baselineWindow = null) {
+function* objectiveVisits(sessions, clientId, behaviorId, phases, baselineWindow = null, treatmentOnly = false) {
   for (const session of reportSessionRecords(sessions, clientId)) {
     if (excluded(session)) continue;
-    if (baselineWindow && (session.date < baselineWindow.start || session.date > baselineWindow.end
-      || session.invalid || session.valid === false || /^(invalid|abandoned)$/i.test(session.sessionStatus))) continue;
+    if (baselineWindow && (session.date < baselineWindow.start || session.date > baselineWindow.end)) continue;
+    if ((baselineWindow || treatmentOnly) && (session.invalid || session.valid === false || /^(invalid|abandoned)$/i.test(session.sessionStatus))) continue;
     const groups = new Map();
     for (const entry of session.behaviors || []) {
       if (entry?.behaviorId !== behaviorId || excluded(entry)) continue;
-      const baseline = behaviorPhaseAt(phases, { ...entry, x: session.date }) === "baseline";
-      if (baseline !== Boolean(baselineWindow)) continue;
-      if (baseline && (entry.invalid || entry.valid === false || entry.status === "invalid")) continue;
+      const phase = behaviorPhaseAt(phases, { ...entry, x: session.date });
+      if (treatmentOnly ? phase !== "intervention" : (phase === "baseline") !== Boolean(baselineWindow)) continue;
+      if ((baselineWindow || treatmentOnly) && (entry.invalid || entry.valid === false || entry.status === "invalid")) continue;
       for (const { measurementType: type, y } of behaviorObservationValues(entry, session)) {
         if (!["frequency", "percentage"].includes(type) || y == null || y < 0 || (type === "percentage" && y > 100)) continue;
         if (!groups.has(type)) groups.set(type, new Map());
@@ -87,21 +104,26 @@ export function objectiveBaselineCandidate(sessions, clientId, behaviorId, confi
     start: group.start, end: group.end, sessionCount: group.sessionCount, source: "graph" };
 }
 
-function monthlyData(sessions, clientId, behaviorId, config, lastObserved) {
+function monthlyData(sessions, clientId, behaviorId, config, lastObserved, anchor = "") {
+  const day = anchor ? Number(anchor.slice(8)) : 1;
   const months = new Map();
-  for (const { date, type, counters } of objectiveVisits(sessions, clientId, behaviorId, behaviorPhaseRecords(config))) {
+  for (const { date, type, counters } of objectiveVisits(sessions, clientId, behaviorId, behaviorPhaseRecords(config), null, Boolean(anchor))) {
+    if (anchor && date < anchor) continue;
     if (lastObserved && date > (lastObserved.get(type) || "")) lastObserved.set(type, date);
-    const key = type + monthIndex(date);
+    const index = intervalIndex(date, day);
+    const key = type + index;
     const month = months.get(key) || { total: 0, count: 0, coverage: new Set() };
     for (const counter of counters.values()) month.total += counter.y;
     month.count++;
-    month.coverage.add(Math.min(3, Math.floor((Number(date.slice(8)) - 1) / 7)));
+    const offset = day === 1 ? Number(date.slice(8)) - 1
+      : (Date.parse(date) - Date.parse(intervalStart(index, day))) / 86400000;
+    month.coverage.add(Math.min(3, Math.floor(offset / 7)));
     months.set(key, month);
   }
   return months;
 }
 
-function evaluate(row, plan, data, today, minimumSegments) {
+function evaluate(row, plan, data, today, minimumSegments, anchor = "") {
   const historical = row.status === "Mastered";
   const base = historical ? row.baseline : plan.baseline;
   const type = objectiveMeasure(base?.unit);
@@ -118,33 +140,37 @@ function evaluate(row, plan, data, today, minimumSegments) {
   if ((revision === undefined && !historical && plan.version > 1)
     || (revision != null && !validReportDate(revision))) return unknown("Criteria revision date unavailable.");
   const start = revision && revision > row.introduced ? revision : row.introduced;
-  const first = Math.max(monthIndex(base.end) + 1, monthIndex(start) + (start.endsWith("-01") ? 0 : 1));
-  let last = monthIndex(today) - 1;
+  const earliest = Boolean(anchor);
+  const day = anchor ? Number(anchor.slice(8)) : 1;
+  const first = Math.max(intervalIndex(base.end, day) + 1,
+    anchor ? monthIndex(anchor) : monthIndex(start) + (start.endsWith("-01") ? 0 : 1));
+  let last = intervalIndex(today, day) - 1;
   if (historical) {
     const end = monthIndex(row.mastered);
     last = Math.min(last, end - (row.mastered === monthDate(end + 1, 0) ? 0 : 1));
   }
-  if (first > last) return unknown("No complete months since " + start + " after baseline.");
-  // Find the most recent qualifying run, otherwise explain the latest window.
+  if (first > last) return unknown("No complete monthly intervals since " + (anchor || start) + " after baseline.");
+  // Reports retain the latest run. Progression credits the first complete run.
   let run = 0;
-  for (let index = last; index >= first; index--) {
+  for (let index = earliest ? first : last; index >= first && index <= last; index += earliest ? 1 : -1) {
     const month = data.get(type + index);
     run = month?.coverage.size >= minimumSegments && month.total / month.count <= target ? run + 1 : 0;
     if (run === row.months) {
-      last = index + run - 1;
+      last = earliest ? index : index + run - 1;
       break;
     }
   }
   const months = [];
   for (let index = Math.max(first, last - row.months + 1); index <= last; index++) {
     const month = data.get(type + index);
-    months.push({ date: monthDate(index), average: month ? month.total / month.count : null,
+    months.push({ date: intervalStart(index, day), end: shiftDay(intervalStart(index + 1, day), -1),
+      segments: month?.coverage.size || 0, average: month ? month.total / month.count : null,
       count: month?.count || 0, covered: month?.coverage.size >= minimumSegments });
   }
   const qualified = run === row.months;
   const complete = months.length === row.months && months.every(month => month.covered);
-  return { status: qualified ? "Criterion met — Pending BCBA review" : complete ? "Criterion not met" : insufficient,
-    start: months[0].date, end: monthDate(monthIndex(months.at(-1).date) + 1, 0), months };
+  return { status: qualified ? awaitingReview : complete ? "Criterion not met" : insufficient,
+    start: months[0].date, end: months.at(-1).end, months };
 }
 
 export function evaluateObjectives(behavior, sessions, client, config, today, lastObserved) {
@@ -155,6 +181,72 @@ export function evaluateObjectives(behavior, sessions, client, config, today, la
   for (const row of plan.rows) {
     const minimumSegments = (row.status === "Mastered" ? row : plan).minimumSegments ?? 4;
     results.set(row.id, { ...evaluate(row, plan, data, today, minimumSegments), minimumSegments });
+  }
+  return results;
+}
+
+function treatmentStart(config, today) {
+  let start = "";
+  const phases = behaviorPhaseRecords(config, today).sort((a,b) => a.date.localeCompare(b.date));
+  for (const [index, line] of phases.entries()) {
+    const phase = clinicalPhaseOf(line);
+    if (!validReportDate(line.date) || (phases[index - 1]?.date === line.date
+      && clinicalPhaseOf(phases[index - 1]) !== phase)) return "";
+    if (phase === "baseline") start = "";
+    if (phase === "intervention" && !start) start = line.date;
+  }
+  return start;
+}
+
+// Reconstructed dates constrain screening only. Never write them to introduced.
+export function objectiveProgression(behavior, sessions, client, config, today) {
+  const results = new Map();
+  const plan = behavior.reductionObjectives;
+  if (!plan?.rows.length) return results;
+  const transition = treatmentStart(config, today);
+  let previousDate = "";
+  let blocked = false;
+  for (const [index, row] of plan.rows.entries()) {
+    const locked = row.status === "Mastered";
+    const minimumSegments = (locked ? row : plan).minimumSegments ?? 4;
+    const boundary = index ? previousDate : transition;
+    const effective = (locked && row.effectiveDate) || (!blocked && boundary
+      ? [boundary, transition, row.introduced, row.revisionEffective].filter(validReportDate).sort().at(-1) : "");
+    const result = { status: locked ? "Mastered" : "Pending", minimumSegments, months: [],
+      effective, transition, suggested: "", reason: "" };
+    if (locked) {
+      // A documented decision stands even if the original sessions are unavailable.
+      const reliable = row.verifiedBy?.trim() && validReportDate(row.mastered) && row.mastered <= today
+        && (!row.introduced || (validReportDate(row.introduced) && row.mastered >= row.introduced))
+        && (!row.effectiveDate || (validReportDate(row.effectiveDate) && row.mastered >= row.effectiveDate))
+        && (!previousDate || row.mastered > previousDate);
+      result.start = row.qualifyingStart;
+      result.end = row.qualifyingEnd;
+      if (!reliable) result.reason = "Verified mastery date unavailable or out of sequence.";
+      blocked ||= !reliable;
+      previousDate = blocked ? "" : row.mastered;
+    } else {
+      if (blocked) result.reason = "Awaiting verified mastery of the preceding objective.";
+      else if (!effective) result.reason = "Treatment transition unavailable.";
+      else if (row.status !== "Active") result.reason = row.status;
+      else if (row.introduced && !validReportDate(row.introduced)) result.reason = "Check introduction date.";
+      else {
+        // Only the first unverified row can reach this point. Its predecessor
+        // owns the mastery day, but a later documented start is already eligible.
+        const anchor = effective === previousDate ? shiftDay(effective, 1) : effective;
+        const data = monthlyData(sessions, client.id, behavior.id, config, null, anchor);
+        const screen = evaluate({ ...row, introduced: effective }, plan, data, today, minimumSegments, anchor);
+        Object.assign(result, screen);
+        if (screen.status === awaitingReview) result.suggested = screen.end;
+        else {
+          result.status = "Pending";
+          result.reason = screen.reason || screen.status;
+        }
+      }
+      blocked = true;
+      previousDate = "";
+    }
+    results.set(row.id, result);
   }
   return results;
 }

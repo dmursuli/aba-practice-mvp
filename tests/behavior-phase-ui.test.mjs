@@ -13,7 +13,16 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
     behaviors:[{id:"b",name:"Leaving seat",status:"active"}],planChangeLog:[],profile:{}};
   const sessions = [3,2,1].map((days,i)=>({id:"s"+days,clientId:"c",date:date(days),agency:client.agency,
     serviceType:"97153",programs:[],behaviors:[{behaviorId:"b",frequency:i*2}]}));
-  await writeFile(process.env.DB_PATH,JSON.stringify({clients:[client],sessions,users:[],auditLog:[]}));
+  const historical = structuredClone(client);
+  historical.id = "history";
+  historical.name = "Historical";
+  historical.profile.graphPhaseLines = { "behavior:b": [{ date:"2024-06-04", label:"Treatment", phaseType:"treatment" }] };
+  historical.behaviors[0].reductionObjectives = { version:1, minimumSegments:1,
+    baseline:{ value:10, unit:"instances/session", start:"2023-12-01", end:"2023-12-31" },
+    rows:[1,2].map(n=>({ id:String(n), label:"STO "+n, wording:"Reduce "+n, introduced:"", status:"Active", months:3, reduction:20*n })) };
+  for (let month=1;month<=6;month++) sessions.push({ id:"past"+month, clientId:historical.id, date:"2024-"+String(month+5).padStart(2,"0")+"-04",
+    agency:client.agency, serviceType:"97153", programs:[], behaviors:[{behaviorId:"b",frequency:0}] });
+  await writeFile(process.env.DB_PATH,JSON.stringify({clients:[client,historical],sessions,users:[],auditLog:[]}));
   const db = async () => JSON.parse(await readFile(process.env.DB_PATH,"utf8"));
   const {createAppServer}=await import("../server.js");
   const server=createAppServer();
@@ -167,4 +176,29 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   assert.equal(await dialog.locator("[name=average]").inputValue(),"1");
   await dialog.locator("[data-toggle-baseline]").click();
   assert.equal(await dialog.locator("[name=average]").inputValue(),"12");
+
+  await t.test("confirming mastery reveals the next proposed period without backdating introduction", async () => {
+    await page.goto(url+"/?view=plan&client=history");
+    await objectives.click();
+    await dialog.getByText(/Suggested mastery date 2024-09-03/).waitFor();
+    assert.match(await dialog.locator("tbody").first().innerText(),
+      /2024-06-04 to 2024-07-03 · Average 0 · Observed sessions 1 · Coverage 1\/4 sufficient/);
+    const dates = dialog.getByLabel("Date mastered");
+    assert.equal(await dates.first().inputValue(),"2024-09-03");
+    assert.equal(await dates.last().inputValue(),"");
+    const verify = dialog.getByRole("checkbox",{name:/Confirm mastery/});
+    assert.equal(await verify.count(),1);
+    assert.equal(await verify.isChecked(),false);
+    await verify.check();
+    await submit.click();
+    await dialog.getByText(/Suggested mastery date 2024-12-03/).waitFor();
+    assert.match(await dialog.locator("tbody").last().innerText(),/Proposed effective date \(reconstructed\) 2024-09-03/);
+    assert.equal(await dialog.getByLabel("Date introduced").first().inputValue(),"");
+    const after = await db();
+    const rows = after.clients.find(c=>c.id==="history").behaviors[0].reductionObjectives.rows;
+    assert.equal(rows[0].mastered,"2024-09-03");
+    assert.equal(rows[1].status,"Active");
+    assert.equal(rows[1].mastered,undefined);
+    assert.deepEqual(after.sessions,sessions);
+  });
 });

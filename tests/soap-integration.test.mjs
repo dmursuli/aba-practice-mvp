@@ -116,13 +116,22 @@ test("97155 behavior changes persist only with matching session evidence and lea
     months: 3, introduced: "2025-02-01" };
   const behavior = { id: "b", name: "Aggression", status: "active",
     reductionObjectives: { baseline, rows: [row], version: 1, minimumSegments: 4 } };
+  const second = { ...row, id: "second", label: "STO 2", reduction: 40 };
+  behavior.reductionObjectives.rows.push(second);
   client.behaviors = [behavior];
+  const snapshot = { behaviors: structuredClone(client.behaviors), capturedAt:"2025-04-01T00:00:00Z" };
+  client.profile.funderReport = { clinicalSnapshot:snapshot };
+  client.profile.graphPhaseLines = { "behavior:b": [{ id: "t", date: "2025-02-01", label: "Treatment", phaseType: "treatment", source: "user" }] };
+  fixture.sessions = [2,3,4].flatMap(month => [1,8,15,22].map(day => {
+    const date = new Date(Date.UTC(2025, month-1, day)).toISOString().slice(0,10);
+    return { id: date, date, clientId: client.id, behaviors: [{ behaviorId: "b", frequency: 1 }] };
+  }));
   client.note97155History = ["draft","finalized","amended"].map(status => ({
     id: status, sessionId: status, noteStatus: status, status, date: "2025-04-01", note: "Manual " + status,
     providerSignature: "Provider", providerCredential: "BCBA", finalized: status !== "draft"
   }));
   await resetDb(fixture);
-  const cookie = await loginAs();
+  const cookie = await loginAs("bcba","bcba123");
   const save = async (path, body, method = "PUT") => {
     const result = await request("/api/clients/client-1/" + path, { cookie, method, body });
     assert.equal(result.response.status, 200, JSON.stringify(result.json.errors));
@@ -130,21 +139,23 @@ test("97155 behavior changes persist only with matching session evidence and lea
   };
   const summary = (client, context = sessionContext) => format97155TargetChangeSummary(
     summarize97155TargetChanges(planChangesFor97155Session(client.planChangeLog, context)));
-  const rows = [{ ...row, reduction: 80, months: 2 }, { ...row, id: "lto", label: "LTO", reduction: 100 }];
+  const rows = [row, { ...second, reduction: 80, months: 2 }, { ...row, id: "lto", label: "LTO", reduction: 100 }];
   const change = { ...sessionContext, type: "behavior-objectives-updated", behaviorId: "b" };
   const first = await save("plan", { behaviors: [{ ...behavior, objectiveEdit: { version: 1, baseline, rows } }],
     planChangeLog: [{ ...change, id: "update" }] });
-  assert.match(summary(first), /revised criteria for STO 1 .*80% reduction, maximum 2 instances\/session for 2/);
+  assert.match(summary(first), /revised criteria for STO 2 .*80% reduction, maximum 2 instances\/session for 2/);
   assert.match(summary(first), /added LTO/);
   assert.doesNotMatch(summary(first), /mastery of/);
   const history = structuredClone(first.note97155History);
   const verified = await save("plan", { behaviors: [{ ...behavior, objectiveEdit: { version: 2, baseline,
-    rows: [{ ...rows[0], status: "Mastered", confirmed: true, mastered: "2025-04-30" }, rows[1]] } }],
+    rows: [{ ...rows[0], status: "Mastered", confirmed: true, mastered: "2025-04-30", proposedEffective: "2025-02-01" }, rows[1], rows[2]] } }],
     planChangeLog: [{ ...change, id: "verify" }] });
+  assert.deepEqual(verified.profile.funderReport.clinicalSnapshot,snapshot);
+  assert.deepEqual(verified.note97155History,history);
   assert.match(summary(verified), /clinician-confirmed mastery of STO 1 dated 2025-04-30/);
   const graphKey = "behavior:b";
   const marker = { id: "m", date: "2025-03-05", label: "Medication started", note: "Private dosage", phaseType: "environmental" };
-  const graph = (line, linked) => save("graph-phase-lines", { graphKey, graphPhaseLines: { [graphKey]: [line] },
+  const graph = (line, linked) => save("graph-phase-lines", { graphKey, graphPhaseLines: { [graphKey]: [...client.profile.graphPhaseLines[graphKey], line] },
     activity: linked ? { markerId: line.id, sessionContext } : undefined });
   const unrelated = await graph(marker, false);
   assert.doesNotMatch(summary(unrelated), /Medication/);
