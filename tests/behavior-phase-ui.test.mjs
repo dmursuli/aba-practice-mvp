@@ -189,6 +189,17 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
     const verify = dialog.getByRole("checkbox",{name:/Confirm mastery/});
     assert.equal(await verify.count(),1);
     assert.equal(await verify.isChecked(),false);
+    const introduced = dialog.getByLabel("Date introduced").first();
+    assert.equal(await introduced.inputValue(),"");
+    assert.equal(await introduced.isVisible(),false);
+    await verify.check();
+    await dialog.getByText("Add documented date").first().click();
+    await introduced.fill("2024-12-28");
+    assert.equal(await dates.first().inputValue(),"");
+    assert.equal(await verify.count(),0);
+    assert.equal(await dialog.getByText(/Suggested mastery date/).count(),0);
+    await dialog.locator("[data-cancel]").click();
+    await objectives.click();
     await verify.check();
     await submit.click();
     await dialog.getByText(/Suggested mastery date 2024-12-03/).waitFor();

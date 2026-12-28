@@ -282,3 +282,45 @@ test("a verified midmonth decision owns its last day and never contributes to th
   assert.equal(progress(b,sessions).get(second.id).suggested,"");
   assert.deepEqual(first,original);
 });
+
+test("historical screening explains the first numerical run without inventing an introduction or crediting earlier dates", () => {
+  const b = sequence();
+  const row = b.reductionObjectives.rows[0];
+  const config = {phaseMarkers:[{...transition,date:"2024-06-04"}]};
+  const visits = anchoredVisits(["2024-06-04","2024-07-04","2026-06-04","2026-07-04","2026-08-04"]);
+  visits[0].behaviors[0].frequency = 40;
+  visits[4].canceled = true;
+  const score = () => objectiveProgression(b,visits,client,config,"2026-12-29").get(row.id);
+  const first = score();
+  assert.equal(first.effective,"2024-06-04");
+  assert.equal(first.earlier.length,24);
+  assert.equal(first.earlier[0].reason,"Above target");
+  assert.equal(first.earlier[0].average,10);
+  assert.equal(first.earlier[1].reason,"Insufficient coverage");
+  assert.equal(first.earlier[1].segments,3);
+  assert.equal(first.earlier[2].average,null);
+  assert.equal(first.start,"2026-06-04");
+  assert.equal(first.suggested,"2026-09-03");
+  assert.equal(row.introduced,"");
+  row.introduced = "2026-12-28";
+  const blocked = score();
+  assert.equal(blocked.effective,"2024-06-04");
+  assert.equal(blocked.status,"Pending");
+  assert.equal(blocked.suggested,"");
+  assert.deepEqual(blocked.excludedPeriod,{date:"2026-06-04",end:"2026-09-03"});
+  assert.equal(row.introduced,"2026-12-28");
+  assert.throws(()=>confirm(b,visits,0,{mastered:"2026-09-03"}),/on or after introduction/);
+});
+
+test("later documentation cannot replace the proposed predecessor date or credit a partial interval", () => {
+  const b = sequence();
+  const [first,second] = b.reductionObjectives.rows;
+  Object.assign(first,{status:"Mastered",verifiedBy:"bcba",mastered:"2024-09-03"});
+  second.introduced = "2024-09-20";
+  const visits = anchoredVisits(["2024-09-04","2024-10-04","2024-11-04","2024-12-04"]);
+  const next = progress(b,visits).get(second.id);
+  assert.equal(next.effective,"2024-09-03");
+  assert.equal(next.start,"2024-10-04");
+  assert.equal(next.suggested,"2025-01-03");
+  assert.equal(second.introduced,"2024-09-20");
+});

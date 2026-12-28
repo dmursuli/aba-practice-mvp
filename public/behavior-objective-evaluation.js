@@ -134,12 +134,12 @@ function evaluate(row, plan, data, today, minimumSegments, anchor = "") {
     || !validReportDate(base.end) || base.start > base.end) {
     return unknown("Requires a positive documented baseline in instances/session or percent.");
   }
-  if (!validReportDate(row.introduced) || !Number.isSafeInteger(row.months) || row.months < 1
+  if ((!anchor && !validReportDate(row.introduced)) || !Number.isSafeInteger(row.months) || row.months < 1
     || (historical && !validReportDate(row.mastered))) return unknown("Check introduction date and objective dates.");
   const revision = row.revisionEffective;
   if ((revision === undefined && !historical && plan.version > 1)
     || (revision != null && !validReportDate(revision))) return unknown("Criteria revision date unavailable.");
-  const start = revision && revision > row.introduced ? revision : row.introduced;
+  const start = [anchor, row.introduced, revision].filter(validReportDate).sort().at(-1);
   const earliest = Boolean(anchor);
   const day = anchor ? Number(anchor.slice(8)) : 1;
   const first = Math.max(intervalIndex(base.end, day) + 1,
@@ -149,12 +149,35 @@ function evaluate(row, plan, data, today, minimumSegments, anchor = "") {
     const end = monthIndex(row.mastered);
     last = Math.min(last, end - (row.mastered === monthDate(end + 1, 0) ? 0 : 1));
   }
-  if (first > last) return unknown("No complete monthly intervals since " + (anchor || start) + " after baseline.");
+  if (first > last) return unknown("No complete monthly intervals since " + start + " after baseline.");
+  function interval(index, month) {
+    return { date: intervalStart(index, day), end: shiftDay(intervalStart(index + 1, day), -1),
+      segments: month?.coverage.size || 0, average: month ? month.total / month.count : null,
+      count: month?.count || 0, covered: month?.coverage.size >= minimumSegments };
+  }
+  const earlier = [];
   // Reports retain the latest run. Progression credits the first complete run.
   let run = 0;
+  let numericalRun = 0;
+  let excludedPeriod;
   for (let index = earliest ? first : last; index >= first && index <= last; index += earliest ? 1 : -1) {
     const month = data.get(type + index);
-    run = month?.coverage.size >= minimumSegments && month.total / month.count <= target ? run + 1 : 0;
+    const covered = month?.coverage.size >= minimumSegments;
+    const meets = covered && month.total / month.count <= target;
+    const beforeIntroduction = earliest && intervalStart(index, day) < row.introduced;
+    if (earliest && row.introduced && !excludedPeriod) {
+      numericalRun = meets ? numericalRun + 1 : 0;
+      if (numericalRun === row.months) {
+        const date = intervalStart(index - row.months + 1, day);
+        if (date < row.introduced) excludedPeriod = { date, end: shiftDay(intervalStart(index + 1, day), -1) };
+      }
+    }
+    if (earliest && (!meets || beforeIntroduction)) {
+      const reason = !covered ? "Insufficient coverage" : !meets ? "Above target" : "Within target";
+      earlier.push({ ...interval(index, month), reason: beforeIntroduction
+        ? reason + " · Excluded before documented introduction" : reason });
+    }
+    run = meets && !beforeIntroduction ? run + 1 : 0;
     if (run === row.months) {
       last = earliest ? index : index + run - 1;
       break;
@@ -163,14 +186,12 @@ function evaluate(row, plan, data, today, minimumSegments, anchor = "") {
   const months = [];
   for (let index = Math.max(first, last - row.months + 1); index <= last; index++) {
     const month = data.get(type + index);
-    months.push({ date: intervalStart(index, day), end: shiftDay(intervalStart(index + 1, day), -1),
-      segments: month?.coverage.size || 0, average: month ? month.total / month.count : null,
-      count: month?.count || 0, covered: month?.coverage.size >= minimumSegments });
+    months.push(interval(index, month));
   }
   const qualified = run === row.months;
   const complete = months.length === row.months && months.every(month => month.covered);
   return { status: qualified ? awaitingReview : complete ? "Criterion not met" : insufficient,
-    start: months[0].date, end: months.at(-1).end, months };
+    start: months[0].date, end: months.at(-1).end, months, ...(earliest ? { earlier, excludedPeriod } : {}) };
 }
 
 export function evaluateObjectives(behavior, sessions, client, config, today, lastObserved) {
@@ -210,8 +231,7 @@ export function objectiveProgression(behavior, sessions, client, config, today) 
     const locked = row.status === "Mastered";
     const minimumSegments = (locked ? row : plan).minimumSegments ?? 4;
     const boundary = index ? previousDate : transition;
-    const effective = (locked && row.effectiveDate) || (!blocked && boundary
-      ? [boundary, transition, row.introduced, row.revisionEffective].filter(validReportDate).sort().at(-1) : "");
+    const effective = locked ? row.effectiveDate || "" : blocked ? "" : boundary;
     const result = { status: locked ? "Mastered" : "Pending", minimumSegments, months: [],
       effective, transition, suggested: "", reason: "" };
     if (locked) {
@@ -231,16 +251,18 @@ export function objectiveProgression(behavior, sessions, client, config, today) 
       else if (row.status !== "Active") result.reason = row.status;
       else if (row.introduced && !validReportDate(row.introduced)) result.reason = "Check introduction date.";
       else {
-        // Only the first unverified row can reach this point. Its predecessor
-        // owns the mastery day, but a later documented start is already eligible.
-        const anchor = effective === previousDate ? shiftDay(effective, 1) : effective;
+        // A revision can limit which observations support the current criteria.
+        // Neither a revision nor a documented introduction changes the proposed boundary.
+        const firstDay = previousDate ? shiftDay(previousDate, 1) : effective;
+        const anchor = [firstDay, transition, row.revisionEffective].filter(validReportDate).sort().at(-1);
         const data = monthlyData(sessions, client.id, behavior.id, config, null, anchor);
-        const screen = evaluate({ ...row, introduced: effective }, plan, data, today, minimumSegments, anchor);
+        const screen = evaluate(row, plan, data, today, minimumSegments, anchor);
         Object.assign(result, screen);
         if (screen.status === awaitingReview) result.suggested = screen.end;
         else {
           result.status = "Pending";
-          result.reason = screen.reason || screen.status;
+          result.reason = screen.reason || (screen.start < row.introduced
+            ? "A qualifying period must begin on or after the documented introduction." : screen.status);
         }
       }
       blocked = true;

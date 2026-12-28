@@ -29,7 +29,8 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       Each interval ends the day before the next monthly anniversary. Short months use their last day for missing anniversaries.
       Coverage counts segments with observed sessions (interval days 1–7, 8–14, 15–21 and 22–end).
       Changes to saved criteria take effect on the save date (UTC).
-      Objectives progress in table order. Proposed dates are reconstructed for screening and do not establish introduction.
+      Proposed effective dates come from Treatment or the preceding confirmed mastery. Leave the documented introduction blank
+      unless supported by the clinical record. Intervals starting before that date cannot count toward mastery.
       Confirm one qualifying objective and save to review the next. Each needs its own complete intervals.</p>
     <p>Mastery is clinician-verified. Saved mastery decisions are locked. Copy a row to introduce revised criteria.</p>
     <div class="button-row">
@@ -38,7 +39,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     </div>
     <div style="overflow:auto"><table aria-label="Behavior reduction objectives">
       <thead><tr><th>Objective</th><th>Reduction %</th><th>Consecutive months</th><th>Target maximum</th>
-      <th>Plan status</th><th>Introduced</th><th>Suggested or confirmed mastery</th><th>Action</th></tr></thead>
+      <th>Plan status</th><th>Documented introduction</th><th>Suggested or confirmed mastery</th><th>Action</th></tr></thead>
     </table></div>
     <p role="alert" class="form-message"></p>
     <div class="button-row"><button class="primary-button" type="submit">Save objectives</button>
@@ -63,7 +64,8 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       <td data-limit></td>
       <td><select aria-label="Status">${(locked ? ["Mastered"] : ["Active", "On hold", "Discontinued"]).map(status =>
         `<option ${row.status === status ? "selected" : ""}>${status}</option>`).join("")}</select></td>
-      <td><input aria-label="Date introduced" type="date" value="${row.introduced || ""}"></td>
+      <td>${row.introduced ? "" : locked ? "Undocumented" : '<button type="button" class="secondary-button" data-add-introduction>Add documented date</button>'}
+        <input aria-label="Date introduced" type="date" autocomplete="off" ${row.introduced ? "" : "hidden"} value="${row.introduced || ""}"></td>
       <td><input aria-label="Date mastered" readonly type="date" max="${today}" value="${row.mastered || ""}"></td>
       <td>${action ? `<button type="button" class="secondary-button" data-action>${action}</button>` : "—"}</td>
     </tr><tr><td colspan="8">
@@ -76,12 +78,18 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     const [label, reduction, months, status, introduced, mastered, wording, verify] = body.querySelectorAll("input,select,textarea");
     const limit = body.querySelector("[data-limit]");
     const result = evaluations?.get(id);
+    const addIntroduction = body.querySelector("[data-add-introduction]");
+    if (addIntroduction) addIntroduction.onclick = () => {
+      addIntroduction.hidden = true;
+      introduced.hidden = false;
+      introduced.focus();
+    };
     if (!locked && saved && plan.version > 1 && row.revisionEffective === undefined) {
       body.rows[1].cells[0].insertAdjacentHTML("beforeend",
         `<label>Documented revision effective date (leave blank if unknown)<input type="date" data-effective max="${today}"></label>`);
     }
     const effective = body.querySelector("[data-effective]");
-    const summary = document.createElement("p");
+    const summary = document.createElement("div");
     body.rows[1].cells[0].append(summary);
     if (!result) {
       summary.textContent = locked ? "Mastered" : saved ? "Pending — full history unavailable." : "Pending — save and reopen to evaluate.";
@@ -90,18 +98,38 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       heading.textContent = result.status;
       summary.append(heading, " · Required coverage " + result.minimumSegments + " of 4 segments per interval");
       if (result.transition && !locked) summary.append(" · Treatment began " + result.transition);
-      summary.append(" · " + (locked && row.effectiveDate ? "Effective date " : "Proposed effective date (reconstructed) ")
-        + (result.effective || "Pending"));
+      summary.append(document.createElement("br"), locked
+        ? "Saved effective date " + (result.effective || "undocumented")
+        : "Proposed effective date (reconstructed) " + (result.effective || "Pending"));
+      if (row.introduced) summary.append(" · Documented introduction " + row.introduced);
       if (row.revisionEffective) summary.append(" · Criteria effective " + row.revisionEffective);
+      if (result.excludedPeriod) {
+        summary.append(document.createElement("br"), "First period meeting numerical criteria only · "
+          + result.excludedPeriod.date + " to " + result.excludedPeriod.end
+          + " · Ineligible because it began before documented introduction.");
+      }
       if (result.reason) summary.append(" · " + result.reason);
       if (result.start && result.end) {
         summary.append(result.suggested || locked ? " · First qualifying period " : " · Latest window ", result.start + " to " + result.end);
         if (result.suggested) summary.append(" · Suggested mastery date " + result.suggested);
-        for (const month of result.months) {
+        function intervalText(month) {
           const average = month.average === null ? "—" : Number(month.average.toFixed(4));
-          summary.append(document.createElement("br"), month.date + " to " + month.end + " · Average " + average
+          return month.date + " to " + month.end + " · Average " + average
             + " · Observed sessions " + month.count + " · Coverage " + month.segments + "/4"
-            + (month.covered ? " sufficient" : " insufficient"));
+            + (month.covered ? " sufficient" : " insufficient");
+        }
+        for (const month of result.months) summary.append(document.createElement("br"), intervalText(month));
+        if (result.earlier?.length) {
+          const details = document.createElement("details");
+          const title = document.createElement("summary");
+          title.textContent = "Review excluded or failed intervals (" + result.earlier.length + ")";
+          details.append(title);
+          for (const month of result.earlier) {
+            const line = document.createElement("div");
+            line.textContent = intervalText(month) + " · " + month.reason;
+            details.append(line);
+          }
+          summary.append(details);
         }
       }
     }
@@ -112,7 +140,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       drafts.set(body, { read: () => ({ id }) });
       return;
     }
-    let eligible = Boolean(canVerify && result?.suggested);
+    let eligible = Boolean(canVerify && result?.suggested && (!row.introduced || result.start >= row.introduced));
     function invalidate() {
       eligible = false;
       verify.checked = false;
@@ -129,7 +157,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       const criteria = read();
       const reference = baseline();
       if (saved && (regenerate || status.value !== row.status || label.value !== row.label
-        || criteria.introduced !== row.introduced || criteria.wording !== row.wording)) {
+        || criteria.introduced !== (row.introduced || "") || criteria.wording !== row.wording)) {
         invalidate();
       }
       const target = objectiveTarget(reference, criteria.reduction);
@@ -142,6 +170,9 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       verify.parentElement.hidden = !eligible;
       verify.checked = false;
     }
+    introduced.onchange = () => {
+      if (introduced.value !== (row.introduced || "")) invalidate();
+    };
     body.oninput = event => {
       if (event.target === verify) return;
       if (event.target === wording) generated = false;
