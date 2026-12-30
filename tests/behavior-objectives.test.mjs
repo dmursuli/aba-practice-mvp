@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { sanitizeBehaviors } from "../lib/behavior-objectives.mjs";
 import { objectiveTemplate, objectiveTarget, objectiveWording } from "../public/behavior-objectives.js";
-import { openObjectiveEditor } from "../public/behavior-objective-editor.js";
+import { openObjectiveEditor, screeningMessage } from "../public/behavior-objective-editor.js";
 
 import { objectiveBaselineCandidate } from "../public/behavior-objective-evaluation.js";
 
@@ -80,7 +80,7 @@ test("objectives are opt-in and the template calculates limits only from documen
   assert.equal(objectiveTarget(baseline, 95), 0.5);
   assert.equal(objectiveTarget(baseline, 100), 0);
   assert.equal(objectiveWording(behavior.name, baseline, row),
-    "The client will demonstrate a reduction of at least 80% in the average frequency of aggression from baseline, maintaining an average of no more than 2 instances per session across 3 consecutive months.");
+    "The client will demonstrate a reduction of at least 80% in the average frequency of aggression from baseline, maintaining an average of no more than 2.00 instances per session across 3 consecutive months.");
   assert.doesNotMatch(objectiveWording(behavior.name, null, row), /no more than/);
 });
 
@@ -124,4 +124,18 @@ test("verified decisions survive revised criteria, changed baselines, retirement
   assert.deepEqual(retired.reductionObjectives, next.reductionObjectives);
   assert.throws(() => save(next, []), /Discontinue/);
   assert.throws(() => sanitizeBehaviors([], [next]), /missing/);
+});
+
+test("two-decimal objective wording leaves threshold precision intact", () => {
+  const base = {...baseline,value:10.33333};
+  assert.match(objectiveWording(behavior.name,base,row),/no more than 2\.07 instances per session/);
+  assert.equal(objectiveTarget(base,row.reduction),2.066666);
+});
+test("screening messages distinguish incomplete intervals, coverage, performance and review", () => {
+  const month = {covered:true};
+  const result = {status:"Pending",start:"2024-01-01",months:[month]};
+  assert.match(screeningMessage(result,3),/Incomplete intervals/);
+  assert.match(screeningMessage({...result,months:[{covered:false}]},1),/Insufficient coverage/);
+  assert.match(screeningMessage({...result,earlier:[{date:result.start,reason:"Above target"}]},1),/Above target/);
+  assert.match(screeningMessage({...result,suggested:"2024-01-31"},1),/Pending BCBA review/);
 });

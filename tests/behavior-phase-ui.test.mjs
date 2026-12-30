@@ -36,7 +36,11 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   page.on("pageerror",e=>t.diagnostic(e.message));
   page.on("dialog",dialog=>dialog.accept());
   assert.equal((await page.request.post(url+"/api/auth/login",{data:{username:"bcba",password:"bcba123"}})).status(),200);
-  const open=view=>page.goto(url+"/?view="+view+"&client=c");
+  const behaviorTab=page.locator('[data-plan-status-tab="behaviors"]');
+  const open=async view=>{
+    await page.goto(url+"/?view="+view+"&client=c");
+    if(view==="plan") await behaviorTab.click();
+  };
   const baseline=page.locator("#report-behavior-charts .behavior-levels tbody td:last-child").first();
   const readBaseline=async()=>{
     await page.locator("#report-behavior-charts").scrollIntoViewIfNeeded();
@@ -49,6 +53,13 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   const old=(await db()).clients[0].profile.funderReport.clinicalSnapshot;
   assert.ok(old);
   await open("plan");
+  assert.match(await behaviorTab.innerText(),/Behavior Reduction \(1\)/);
+  await page.locator('[data-open-plan-behavior-graph="b"]').click();
+  await page.locator('#program-graph-modal [data-phase-line-panel="behavior:b"]').waitFor();
+  await page.locator("button[data-close-program-graph]").click();
+  await page.locator('[data-plan-status-tab="active"]').click();
+  assert.equal(await page.locator("[data-add-plan-behavior]").count(),0);
+  await behaviorTab.click();
   const manage=page.locator('[data-manage-behavior-phase="b"]');
   const editor=page.locator("[data-behavior-phase-editor]");
   await manage.waitFor();
@@ -70,6 +81,7 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   assert.equal(record.baselineBefore,true);
   assert.ok(record.decidedBy);
   await page.reload();
+  await behaviorTab.click();
   await manage.click();
   await page.getByText("Phase today · Treatment").waitFor();
   await open("graphs");
@@ -152,10 +164,10 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   assert.deepEqual(await dialog.locator("[data-start-date]").allTextContents(),
     [date(1)+" · Proposed", ...Array(5).fill("Pending")]);
   assert.deepEqual(await dialog.locator("[data-limit]").allTextContents(),
-    [0.8,0.6,0.4,0.2,0.05,0].map(n=>n+" instances/session"));
-  assert.match(await dialog.locator("textarea").nth(3).inputValue(),/no more than 0.2 instances per session/);
+    [0.8,0.6,0.4,0.2,0.05,0].map(n=>n.toFixed(2)+" instances/session"));
+  assert.match(await dialog.locator("textarea").nth(3).inputValue(),/no more than 0\.20 instances per session/);
   await dialog.getByLabel("Reduction percent").nth(3).fill("50");
-  assert.match(await dialog.locator("textarea").nth(3).inputValue(),/no more than 0.5 instances per session/);
+  assert.match(await dialog.locator("textarea").nth(3).inputValue(),/no more than 0\.50 instances per session/);
   const submit = dialog.getByText("Save objectives");
   await submit.click();
   assert.equal(await dialog.locator("[name=acceptBaseline]:invalid").count(),1);
@@ -164,6 +176,7 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   await dialog.waitFor({state:"hidden"});
   const withObjectives = await db();
   assert.equal(withObjectives.clients[0].behaviors[0].reductionObjectives.baseline.source,"graph");
+  assert.ok(await behaviorTab.evaluate(el=>el.classList.contains("active")));
   assert.deepEqual(withObjectives.sessions,sessions);
   assert.deepEqual(withObjectives.clients[0].profile.funderReport.clinicalSnapshot,captured);
   await objectives.click();
@@ -181,6 +194,7 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
 
   await t.test("confirming mastery reveals the next proposed period without backdating introduction", async () => {
     await page.goto(url+"/?view=plan&client=history");
+    await behaviorTab.click();
     await objectives.click();
     await dialog.getByText(/Suggested mastery date 2024-09-03/).waitFor();
     assert.match(await dialog.locator("tbody").first().innerText(),
@@ -212,5 +226,13 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
     assert.equal(rows[1].status,"Active");
     assert.equal(rows[1].mastered,undefined);
     assert.deepEqual(after.sessions,sessions);
+    await dialog.locator("[data-cancel]").click();
+    await page.locator('[data-set-plan-behavior-status="b"]').click();
+    await page.locator("[data-retired-behaviors] summary").waitFor();
+    assert.match(await behaviorTab.innerText(),/Behavior Reduction \(0\)/);
+    await page.locator("[data-retired-behaviors] summary").click();
+    await page.getByRole("button",{name:"Reactivate",exact:true}).click();
+    await page.locator("[data-retired-behaviors]").waitFor({state:"detached"});
+    assert.match(await behaviorTab.innerText(),/Behavior Reduction \(1\)/);
   });
 });

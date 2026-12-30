@@ -112,3 +112,26 @@ test('late scoped responses cannot replace graph history, clear it on failure, o
     }
   }
 });
+
+test('Behavior Reduction has its own primary tab and preserves skill domains and zero-count selection',()=>{
+ const {s}=navigation();
+ const behaviors=[{id:'one',status:'active'},{id:'two',status:'inactive'}];
+ s.clientBehaviors=()=>behaviors;
+ s.renderPlanBehaviorSection=rows=>'Behavior controls '+rows.length;
+ s.renderPlanReview();
+ assert.match(s.planStatusTabs.innerHTML,/Behavior Reduction \(1\)/);
+ const domains=s.planDomainTabs.innerHTML;
+ assert.match(domains,/Domain 0/);
+ s.planStatusTabs.behaviors();
+ assert.equal(s.planDomainTabs.innerHTML,'');
+ assert.equal(s.planReview.innerHTML,'Behavior controls 2');
+ behaviors[0].status='inactive';
+ s.renderPlanReview();
+ assert.equal(s.state.activePlanProgramTab,'behaviors');
+ assert.match(s.planStatusTabs.innerHTML,/Behavior Reduction \(0\)/);
+ for(const tab of ['paused','mastered','active']){
+  s.planStatusTabs[tab]();
+  assert.doesNotMatch(s.planReview.innerHTML,/Behavior controls/);
+ }
+ assert.equal(s.planDomainTabs.innerHTML,domains);
+});

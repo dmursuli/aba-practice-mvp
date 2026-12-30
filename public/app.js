@@ -10682,6 +10682,7 @@ function renderPlanReview() {
   const programs = clientPrograms();
   const behaviors = clientBehaviors();
   const client = currentClient();
+  const activeBehaviors = behaviors.filter(behavior => behavior.status !== "inactive").length;
   const activePrograms = programs.filter((program) => programMatchesPlanTab(program, "active")).length;
   const pausedPrograms = programs.filter((program) => programMatchesPlanTab(program, "paused")).length;
   const masteredPrograms = programs.filter((program) => programMatchesPlanTab(program, "mastered")).length;
@@ -10696,24 +10697,19 @@ function renderPlanReview() {
       <div><strong>${activePrograms} / ${pausedPrograms} / ${masteredPrograms}</strong><span>Active / on hold / mastered programs</span></div>
       <div><strong>${activeTargets}</strong><span>Active targets</span></div>
       <div><strong>${pausedTargets}</strong><span>On hold targets</span></div>
-      <div><strong>${behaviors.filter((behavior) => behavior.status !== "inactive").length}</strong><span>Active behaviors</span></div>
+      <div><strong>${activeBehaviors}</strong><span>Active behaviors</span></div>
       <div><strong>${targetReviewsReady ? `${masteryCounts.ready} / ${masteryCounts.close} / ${masteryCounts.stagnant}` : "Loading…"}</strong><span>Ready / close / stagnant</span></div>
     `
     : "";
 
-  if (!programs.length) {
-    planStatusTabs.innerHTML = "";
+  renderPlanStatusTabs(programs, activeBehaviors);
+  if (state.activePlanProgramTab === "behaviors") {
     planDomainTabs.innerHTML = "";
-    planReview.innerHTML = `
-      <p class="muted">No treatment plan targets configured.</p>
-      ${renderPlanBehaviorSection(behaviors)}
-    `;
-    planReview.insertAdjacentHTML("beforeend", renderHistoricalTargets());
+    planReview.innerHTML = renderPlanBehaviorSection(behaviors);
     bindPlanReviewInputs();
     return;
   }
 
-  renderPlanStatusTabs(programs);
   const visiblePrograms = programs
     .filter((program) => programHasPlanContentForTab(program, state.activePlanProgramTab))
     .sort((a, b) => {
@@ -10733,10 +10729,7 @@ function renderPlanReview() {
       ? '<p class="muted">No mastered programs yet.</p>'
       : state.activePlanProgramTab === "paused"
         ? '<p class="muted">No on-hold goals yet.</p>'
-        : `
-          <p class="muted">No active goals yet.</p>
-          ${renderPlanBehaviorSection(behaviors)}
-        `;
+        : '<p class="muted">No active goals yet.</p>';
     planReview.insertAdjacentHTML("beforeend", renderHistoricalTargets());
     bindPlanReviewInputs();
     return;
@@ -10765,7 +10758,6 @@ function renderPlanReview() {
       ${domainPrograms.map((program) => renderPlanProgram(program, state.activePlanProgramTab)).join("")}
     </section>
   `).join("")}
-    ${state.activePlanProgramTab === "active" && !state.activePlanReviewFilter ? renderPlanBehaviorSection(behaviors) : ""}
   `;
 
   planReview.insertAdjacentHTML("beforeend", renderHistoricalTargets());
@@ -10790,25 +10782,18 @@ function renderHistoricalTargets() {
     </section>`).join("")}</section>`;
 }
 
-function renderPlanStatusTabs(programs) {
+function renderPlanStatusTabs(programs, activeBehaviors) {
   if (!planStatusTabs) return;
   const counts = {
     active: programs.filter((program) => programMatchesPlanTab(program, "active")).length,
     paused: programs.filter((program) => programMatchesPlanTab(program, "paused")).length,
-    mastered: programs.filter((program) => programMatchesPlanTab(program, "mastered")).length
+    mastered: programs.filter((program) => programMatchesPlanTab(program, "mastered")).length,
+    behaviors: activeBehaviors
   };
-  if (!state.activePlanReviewFilter && !counts[state.activePlanProgramTab]) {
-    if (counts.active) {
-      state.activePlanProgramTab = "active";
-    } else if (counts.paused) {
-      state.activePlanProgramTab = "paused";
-    } else if (counts.mastered) {
-      state.activePlanProgramTab = "mastered";
-    }
-  }
-  planStatusTabs.innerHTML = ["active", "paused", "mastered"].map((tab) => `
+  const labels = { active: "Active goals", paused: "On hold", mastered: "Mastered programs", behaviors: "Behavior Reduction" };
+  planStatusTabs.innerHTML = Object.keys(labels).map((tab) => `
     <button type="button" class="domain-tab ${tab === state.activePlanProgramTab ? "active" : ""}" data-plan-status-tab="${tab}">
-      ${tab === "active" ? "Active goals" : tab === "paused" ? "On hold" : "Mastered programs"}${counts[tab] ? ` (${counts[tab]})` : ""}
+      ${labels[tab]}${counts[tab] || tab === "behaviors" ? ` (${counts[tab]})` : ""}
     </button>
   `).join("");
   planStatusTabs.querySelectorAll("[data-plan-status-tab]").forEach((button) => {

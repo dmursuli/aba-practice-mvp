@@ -1,4 +1,17 @@
-import { objectiveTemplate, objectiveTarget, objectiveWording } from "./behavior-objectives.js";
+import { formatObjectiveTarget, objectiveTemplate, objectiveTarget, objectiveWording } from "./behavior-objectives.js";
+
+export function screeningMessage(result, requiredMonths) {
+  if (result.suggested) return "Criterion met — Pending BCBA review";
+  if (!result.months.length) {
+    return result.reason?.startsWith("No complete monthly intervals")
+      ? "Pending — Incomplete interval. " + result.reason : result.status;
+  }
+  const reasons = [];
+  if (result.months.length < requiredMonths) reasons.push(`Incomplete intervals (${result.months.length} of ${requiredMonths} complete)`);
+  if (result.months.some(month => !month.covered)) reasons.push("Insufficient coverage");
+  if (result.earlier?.some(month => month.date >= result.start && month.reason.startsWith("Above target"))) reasons.push("Above target");
+  return reasons.length ? "Pending — " + reasons.join(" · ") : result.status;
+}
 
 export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluations, nextStart, candidate, canVerify, save }) {
   const plan = behavior.reductionObjectives || { version: 0, rows: [] };
@@ -56,6 +69,11 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     const body = table.createTBody();
     const id = saved ? row.id : cryptoId();
     const locked = saved && row.status === "Mastered";
+    // Format old generated text for display without revising saved criteria on an unrelated save.
+    const displayedWording = row.generated && row.wording
+      ? row.wording.replace(/(no more than )(\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?= )/i,
+        (_, prefix, value) => prefix + formatObjectiveTarget(Number(value)))
+      : row.wording || "";
     const action = locked ? "Copy" : saved ? "" : "Remove";
     body.innerHTML = `<tr>
       <td><input aria-label="Objective" required value="${escape(row.label)}"></td>
@@ -68,7 +86,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       <td><input aria-label="Date mastered" readonly type="date" max="${today}" value="${row.mastered || ""}"></td>
       <td>${action ? `<button type="button" class="secondary-button" data-action>${action}</button>` : "—"}</td>
     </tr><tr><td colspan="8">
-      <label>Objective wording<textarea required rows="2">${escape(row.wording || "")}</textarea></label>
+      <label>Objective wording<textarea required rows="2">${escape(displayedWording)}</textarea></label>
       ${locked ? `Verified by ${escape(row.verifiedBy || "unknown")}${row.verifiedAt ? " at " + escape(row.verifiedAt) : ""} · ${row.baseline
         ? `Baseline ${row.baseline.value} ${escape(row.baseline.unit)} (${row.baseline.start} to ${row.baseline.end})`
         : "No documented baseline"}` : `<button type="button" class="secondary-button" data-generate>Regenerate wording</button>
@@ -95,7 +113,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       summary.textContent = locked ? "Mastered" : saved ? "Pending — full history unavailable." : "Pending — save and reopen to evaluate.";
     } else {
       const heading = document.createElement("strong");
-      heading.textContent = result.status;
+      heading.textContent = screeningMessage(result, row.months);
       summary.append(heading, " · Required coverage " + result.minimumSegments + " of 4 segments per interval");
       if (row.revisionEffective) summary.append(" · Criteria effective " + row.revisionEffective);
       if (result.excludedPeriod) {
@@ -103,7 +121,8 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
           + result.excludedPeriod.date + " to " + result.excludedPeriod.end
           + " · Ineligible because it began before the recorded introduction on " + row.introduced + ".");
       }
-      if (result.reason) summary.append(" · " + result.reason);
+      if (result.reason && !["Insufficient data", "Criterion not met"].includes(result.reason)
+        && !heading.textContent.includes(result.reason)) summary.append(" · " + result.reason);
       if (result.start && result.end) {
         summary.append(result.suggested || locked ? " · First qualifying period " : " · Latest window ", result.start + " to " + result.end);
         if (result.suggested) summary.append(" · Suggested mastery date " + result.suggested);
@@ -130,7 +149,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     }
     if (locked) {
       body.querySelectorAll("input,select,textarea").forEach(field => field.disabled = true);
-      limit.textContent = Number.isFinite(row.target) && row.baseline ? row.target + " " + row.baseline.unit : "—";
+      limit.textContent = Number.isFinite(row.target) && row.baseline ? formatObjectiveTarget(row.target) + " " + row.baseline.unit : "—";
       body.querySelector("[data-action]").onclick = () => append({ ...row, status: "Active", introduced: "", mastered: "" });
       drafts.set(body, { read: () => ({ id }) });
       return;
@@ -144,8 +163,9 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       summary.textContent = "Pending — save and reopen to evaluate edited criteria.";
     }
     let generated = row.generated ?? !row.wording;
+    let wordingEdited = false;
     const read = () => ({ id, label: label.value, reduction: reduction.valueAsNumber, months: months.valueAsNumber,
-      wording: wording.value, generated, status: verify.checked ? "Mastered" : status.value, introduced: row.introduced ?? "",
+      wording: saved && !wordingEdited ? row.wording : wording.value, generated, status: verify.checked ? "Mastered" : status.value, introduced: row.introduced ?? "",
       proposedEffective: result?.effective,
       mastered: verify.checked ? mastered.value : "", confirmed: verify.checked, documentedEffective: effective?.value });
     function update(regenerate) {
@@ -156,8 +176,9 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
         invalidate();
       }
       const target = objectiveTarget(reference, criteria.reduction);
-      limit.textContent = target === null ? "—" : target + " " + reference.unit;
+      limit.textContent = target === null ? "—" : formatObjectiveTarget(target) + " " + reference.unit;
       if (regenerate && generated && Number.isFinite(criteria.reduction) && Number.isFinite(criteria.months)) {
+        wordingEdited = true;
         wording.value = objectiveWording(behavior.name, reference, criteria);
       }
       mastered.value = eligible ? result.suggested : "";
@@ -167,7 +188,10 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     }
     body.oninput = event => {
       if (event.target === verify) return;
-      if (event.target === wording) generated = false;
+      if (event.target === wording) {
+        generated = false;
+        wordingEdited = true;
+      }
       update(event.target === reduction || event.target === months);
     };
     body.querySelector("[data-generate]").onclick = () => { generated = true; update(true); };
