@@ -2,7 +2,7 @@ import test, {before, after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright';
-import {behaviorGraphMeasurement, behaviorObservationValues, behaviorMeasurementGate, buildBehaviorMeasurementAnalysis} from '../public/behavior-graph-measurements.js';
+import {objectiveMilestones, behaviorGraphMeasurement, behaviorObservationValues, behaviorMeasurementGate, buildBehaviorMeasurementAnalysis} from '../public/behavior-graph-measurements.js';
 
 const labels={frequency:'Frequency',percentage:'Percentage',duration:'Duration (unit unspecified)',rate:'Rate (denominator unspecified)',intensity:'Intensity (scale unspecified)'};
 const series=(types,values=types.map((_,i)=>i*10))=>[{name:'Synthetic',meta:{behaviorId:'b'},points:types.map((measurementType,i)=>({x:`2026-04-${String(i+1).padStart(2,'0')}`,measurementType,y:values[i]}))}];
@@ -101,9 +101,11 @@ async function fixture(t) {
   const page=await browser.newPage();t.after(()=>page.close());
   await page.route('**/*',route=>route.abort());
   await page.setContent(`<style>${read('styles.css')}</style><div class="graphs-shell"><div id="charts"></div><div id="overview"></div></div>`);
-  const modules=['report-snapshot.js','graph-values.js','charts.js','behavior-graph-measurements.js'].map(file=>read(file).replace(/^import .*;$/gm,'')).join('\n');
+  const modules=['behavior-objectives.js','report-snapshot.js','graph-values.js','charts.js','behavior-graph-measurements.js'].map(file=>read(file).replace(/^import .*;$/gm,'')).join('\n');
   const names=['behaviorChartSeries','buildBehaviorChart','drawBehaviorChartSet','renderBehaviorGraphLegendMarkup','renderGraphLegendMarkup','renderGraphAnalysisMarkup','renderReportGraphAnalysisMarkup','renderGraphMetricCell','formatAnalysisMetric'];
   await page.addScriptTag({type:'module',content:modules+`
+    ${read("report-utils.js").match(/export function validReportDate[^]*?\n}/)[0]}
+    window.replaceReportCanvases = ${extract("replaceReportCanvases")};
     const state={graphAnalysisRenderToken:0,behaviorGraphAnalyzeAllData:false,behaviorGraphShowPoints:true};
     const reportForm={elements:{startDate:{value:''}}};
     let sessions=[];
@@ -137,7 +139,7 @@ async function fixture(t) {
     };
     window.renderSnapshot=records=>{
       sessions=records;
-      const context=sanitizeClinicalSnapshot({version:1,behaviors:[{id:'b',name:'Captured retired behavior',status:'inactive'}],phases:{'behavior:b':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]},'behavior:overview':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]}}});
+      const context=sanitizeClinicalSnapshot({version:1,behaviors:[{id:'b',name:'Captured retired behavior',status:'inactive',reductionObjectives:window.snapshotObjectives}],phases:{'behavior:b':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]},'behavior:overview':window.testPhaseConfig || {treatmentPhaseLine:{date:'2026-04-03'},phaseMarkers:[]}}});
       drawBehaviorChartSet(records,document.querySelector('#charts'),'report-behavior-test',{context,visibleBehaviorIds:['b']});
       drawOverview(records,context);
     };
@@ -298,4 +300,59 @@ test('documented behavior observations control phase statistics and unknowns rem
   assert.deepEqual([result.baselineLevel,result.treatmentLevel,result.currentLevel,result.treatmentObservationCount],[0,8,12,3]);
   const conflict=buildBehaviorMeasurementAnalysis(data,{treatmentPhaseLine:{date:'2026-03-31'}}).analyses[0];
   assert.equal(conflict.baselineLevel,0);
+});
+
+test("verified milestones use the historical date, frozen criteria and unique objective IDs",()=>{
+  const dates=["2024-09-03","2025-04-03","2026-10-03"];
+  const rows=dates.map((mastered,i)=>({id:String(i),label:"STO "+(i+1),status:"Mastered",mastered,
+    verifiedAt:"2026-12-29T14:00:00Z",verifiedBy:"reviewer",reduction:20*(i+1),target:8-i*2,baseline:{unit:"instances/session"}}));
+  const behavior={id:"synthetic",reductionObjectives:{rows:[...rows,rows[1],
+    {...rows[2],id:"active",status:"Active"}, {...rows[2],id:"pending",verifiedBy:""},
+    {...rows[2],id:"missing",mastered:""}, {...rows[2],id:"invalid",mastered:"2026-02-30"}]}};
+  const before=structuredClone(behavior);
+  const markers=objectiveMilestones(behavior);
+  assert.deepEqual(markers.map(m=>m.date),dates);
+  assert.deepEqual(markers.map(m=>m.label),["STO 1 Met","STO 2 Met","STO 3 Met"]);
+  assert.match(markers[0].detail,/20% reduction.*8.00 instances\/session.*reviewer.*2026-12-29/);
+  assert.ok(markers.every(m=>m.behaviorId==="synthetic" && m.lineStyle==="dashed"));
+  assert.deepEqual(objectiveMilestones(behavior,{startDate:dates[1],endDate:dates[1]}),[markers[1]]);
+  assert.deepEqual(objectiveMilestones(behavior),markers);
+  assert.deepEqual(behavior,before);
+  rows[0].mastered="2024-09-04";
+  assert.equal(objectiveMilestones(behavior)[0].date,"2024-09-04");
+});
+
+test("snapshot canvas and export include verified milestones alongside events without changing observations",async t=>{
+  const page=await fixture(t);
+  const result=await page.evaluate(records=>{
+    window.testPhaseConfig={treatmentPhaseLine:{date:"2026-04-02"},phaseMarkers:[
+      {id:"event",phaseType:"environmentalChange",date:"2026-04-03",label:"Schedule change"}]};
+    const host=document.querySelector("#charts");
+    const canvas=()=>host.querySelector("canvas");
+    const points=()=>canvas().__clinicalGraphLayout.observationAnchors.map(({point,x})=>[point.x,x,point.y,point.effectiveProgramPhase]);
+    const original=JSON.stringify(records);
+    renderSnapshot(records);
+    const before=points();
+    const row={id:"s",status:"Mastered",mastered:"2026-04-03",verifiedAt:"2026-06-03",verifiedBy:"bcba",
+      label:"STO 1",reduction:20,target:8,baseline:{value:10,unit:"instances/session"}};
+    window.snapshotObjectives={rows:[row,{...row,id:"l",label:"LTO",mastered:"2026-04-04",reduction:100,target:0}]};
+    renderSnapshot(records);
+    renderSnapshot(records);
+    const plot=canvas();
+    const layout=plot.__clinicalGraphLayout;
+    const clone=host.cloneNode(true);
+    replaceReportCanvases(host,clone);
+    return {before,after:points(),unchanged:original===JSON.stringify(records),
+      exported:clone.querySelector("img").src===plot.toDataURL("image/png"),
+      boundary:layout.phaseBoundary?.configuredDate,
+      markers:layout.phaseMarkers.map(m=>[m.label,m.renderX]),
+      inspected:plot.__graphInspection.groups.flatMap(g=>g.entries).filter(e=>e.objectiveMilestone).map(e=>e.detail)};
+  },records(Array(5).fill("frequency")));
+  assert.deepEqual(result.before,result.after);
+  assert.ok(result.unchanged && result.exported);
+  assert.equal(result.boundary,"2026-04-02");
+  assert.deepEqual(result.markers.map(m=>m[0]).sort(),["LTO Met","STO 1 Met","Schedule change"]);
+  assert.equal(new Set(result.markers.map(m=>m[1])).size,3);
+  assert.equal(result.inspected.length,2);
+  assert.match(result.inspected[0],/bcba/);
 });

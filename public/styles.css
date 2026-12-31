@@ -2262,9 +2262,17 @@ button:focus-visible {
 
 .objective-editor::backdrop { background: rgb(15 32 50 / 45%); }
 .objective-baseline { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-.objective-editor table { width: 100%; min-width: 990px; margin-top: 12px; text-align: left; }
-.objective-editor td, .objective-editor th { padding: 5px; }
-.objective-editor tbody tr:last-child td { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.objective-editor table { width: 100%; margin-top: 12px; text-align: left; border-collapse: collapse; }
+.objective-editor td, .objective-editor th { padding: 8px; border-bottom: 1px solid var(--line); }
+.objective-editor tbody tr { cursor: pointer; }
+.objective-editor tbody tr:hover, .objective-editor tr:has([aria-expanded=true]) { background: #e4f4f1; }
+.objective-editor .objective-select { background: transparent; color: #075e57; border: none; padding: 2px; font-weight: 700; }
+.objective-editor summary { cursor: pointer; font-weight: 600; }
+.objective-detail { padding: 16px; margin: 12px 0; border: 1px solid var(--line); border-radius: 10px; line-height: 1.5; }
+.objective-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(185px,1fr)); gap: 12px; margin-bottom: 12px; }
+.objective-fields strong { display: block; }
+.objective-detail textarea { width: 100%; }
+.objective-detail > div:last-child { margin-top: 12px; }
 .objective-editor [hidden] { display: none; }
 .objective-editor input[type=checkbox] { width: auto; }
 .objective-editor label:not([hidden]):has(input[type=checkbox]) { display: inline-block; margin-left: 12px; }

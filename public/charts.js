@@ -60,6 +60,8 @@ export function drawLineChart(canvas, series, options = {}) {
     (line.id && line.id === marker.id) || (line.date === marker.date && marker.label === "Overview · " + line.label)));
   const model = buildClinicalGraphModel(series, annotations?.length
     ? { ...options, phaseMarkers: [...(options.phaseMarkers || []), ...annotations] } : options);
+  // Calendar overlays enter only the drawing layout, never clinical phase analysis.
+  if (options.milestones?.length) model.phaseMarkers.push(...options.milestones);
   const { dates } = model;
   const layout = buildClinicalGraphLayout(series, model, margin.left, plotWidth,
     options.graphType === "behavior" ? "calendar" : "sequence");
@@ -91,7 +93,7 @@ export function drawLineChart(canvas, series, options = {}) {
   const yTop = options.maxY || Math.max(options.yStep || 1, Math.ceil(maxY * 1.15));
   const phaseLineX = phaseBoundary?.renderX ?? null;
   ctx.font = "12px system-ui, sans-serif";
-  const labelMarkers = markers => markers.map(marker => marker.behaviorEvent && marker.label
+  const labelMarkers = markers => markers.map(marker => marker.behaviorEvent && !marker.objectiveMilestone && marker.label
     ? { ...marker, label: formatGraphDate(marker.date) + " · " + marker.label } : marker);
   const measureLabel = text => ctx.measureText?.(text).width ?? text.length * 7;
   const markerLabels = buildMarkerLabels(labelMarkers(phaseMarkers), measureLabel);
@@ -879,7 +881,9 @@ export function buildMarkerLabels(markers, measureText) {
   const mastery = marker => isTargetMasteryMarker(marker) && marker.label.trim().toLowerCase() === "target mastered";
   const label = (text, anchorX) => ({text, anchorX, color:"#7a4f00", marker:true});
   const labels = visible.filter(marker => !mastery(marker))
-    .map(marker => label(marker.baselineObservationKey ? "Treatment" : marker.label, marker.renderX));
+    .map(marker => marker.objectiveMilestone
+      ? { ...label(marker.label, marker.renderX), color: "#6540a4" }
+      : label(marker.baselineObservationKey ? "Treatment" : marker.label, marker.renderX));
   const sorted = visible.filter(mastery).slice().sort((a,b) => a.renderX-b.renderX);
   const threshold = measureText("Target mastered") + 12;
   let first, last;
@@ -901,9 +905,9 @@ function drawPhaseMarkers(ctx, margin, plotHeight, markers, showLabels = true, l
     if (!Number.isFinite(lineX)) return;
 
     ctx.save();
-    ctx.strokeStyle = "#7a4f00";
+    ctx.strokeStyle = marker.objectiveMilestone ? "#6540a4" : "#7a4f00";
     ctx.lineWidth = 2;
-    if (marker.lineStyle === "dashed") ctx.setLineDash([6, 6]);
+    if (marker.lineStyle === "dashed") ctx.setLineDash(marker.objectiveMilestone ? [4, 3] : [6, 6]);
     ctx.beginPath();
     ctx.moveTo(lineX, margin.top - 2);
     ctx.lineTo(lineX, margin.top + plotHeight);
@@ -1122,7 +1126,9 @@ export function buildClinicalGraphLayout(series, model, left, width, spacing = "
       && Date.parse(event.effectiveAt) < Date.parse(point.recordedAt) && observationSideOfEvent(point,event) > 0))));
   // Keep the clinical line visible when a calendar event lands on its pixel.
   for (const event of visible) {
-    if (event.behaviorEvent && visible.some(other => !other.behaviorEvent && Math.abs(other.renderX - event.renderX) < 3)) {
+    if (event.objectiveMilestone && visible.some(other => !other.objectiveMilestone && Math.abs(other.renderX - event.renderX) < 3)) {
+      event.renderX -= 5;
+    } else if (event.behaviorEvent && visible.some(other => !other.behaviorEvent && Math.abs(other.renderX - event.renderX) < 3)) {
       event.renderX += 5;
     }
   }

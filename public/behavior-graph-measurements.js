@@ -1,3 +1,5 @@
+import { validReportDate } from "./report-utils.js";
+import { formatObjectiveTarget } from "./behavior-objectives.js";
 import { graphNumericValue } from "./graph-values.js";
 import { drawLineChart, buildGraphAnalysis } from "./charts.js";
 
@@ -83,8 +85,32 @@ function behaviorAxisSettings(type) {
     : { yStep: 1, yLabel: behaviorMeasurementLabel(type) };
 }
 
+export function objectiveMilestones(behavior, { startDate, endDate } = {}) {
+  const milestones = new Map();
+  for (const row of behavior?.reductionObjectives?.rows || []) {
+    const date = row.mastered;
+    if (!behavior.id || !row.id || row.status !== "Mastered" || !row.verifiedBy?.trim()
+      || !validReportDate(date) || (row.introduced && date < row.introduced)
+      || (startDate && date < startDate) || (endDate && date > endDate)) continue;
+    const target = Number.isFinite(row.target)
+      ? formatObjectiveTarget(row.target) + " " + (row.baseline?.unit || "") : "unavailable";
+    milestones.set(row.id, {
+      behaviorId: behavior.id, objectiveId: row.id, date, label: row.label + " Met",
+      objectiveMilestone: true, behaviorEvent: true, lineStyle: "dashed",
+      detail: [row.label, Number.isFinite(row.reduction) && row.reduction + "% reduction",
+        "Target maximum " + target, "Mastered " + date,
+        "Verified by " + row.verifiedBy + (row.verifiedAt ? " at " + row.verifiedAt : " (time unavailable)")].filter(Boolean).join(" · ")
+    });
+  }
+  return [...milestones.values()];
+}
+
 export function drawBehaviorMeasurementChart(canvas, series, options = {}) {
   options = behaviorPhaseOptions(options);
+  const { objectiveBehavior } = options;
+  if (objectiveBehavior?.reductionObjectives && series.length === 1 && series[0].meta?.behaviorId === objectiveBehavior.id) {
+    options = { ...options, milestones: objectiveMilestones(objectiveBehavior, options.eventRange) };
+  }
   const gate = behaviorMeasurementGate(series);
   if (!canvas) return gate;
   canvas.parentElement.querySelectorAll(":scope > [data-behavior-measurement-panel]").forEach(node => node.remove());

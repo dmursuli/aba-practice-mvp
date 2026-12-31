@@ -1012,6 +1012,7 @@ async function loadSessionScope({ clientId = "", scope, query = {}, append = fal
   } finally {
     if (state.sessionRequest === request) {
       state.sessionsLoading = false;
+      document.querySelector(".objective-editor[open]")?.dispatchEvent(new Event("observations-updated"));
       if (append && currentView() === "soap") {
         renderHistory();
         renderSoapSummary();
@@ -11648,9 +11649,14 @@ async function handlePlanClick(event) {
     const config = graphPhaseConfig(graphTrendKey("behavior", id));
     const sessions = loaded && !state.sessionsLoadedHasMore ? currentSessions() : null;
     const candidate = sessions && objectiveBaselineCandidate(sessions, clientId, id, config, today);
-    const { evaluations, nextStart } = objectiveSchedule(behavior, sessions, currentClient(), config, today);
     return openObjectiveEditor(behavior, {
-      escapeHtml, cryptoId, today, evaluations, nextStart, candidate, canVerify: state.currentUser.role === "bcba",
+      escapeHtml, cryptoId, today, candidate, canVerify: state.currentUser.role === "bcba",
+      evaluate(plan) {
+        const history = currentClient()?.id === clientId && hasFullClientSessions(clientId) && !state.sessionsLoadedHasMore
+          ? currentSessions() : null;
+        return objectiveSchedule({ ...behavior, reductionObjectives: plan }, history, { id: clientId },
+          graphPhaseConfig(graphTrendKey("behavior", id)), dateInputValue()).evaluations;
+      },
       async save(edit) {
         if (state.planSavePromise) await state.planSavePromise;
         if (currentClient()?.id !== clientId) throw new Error("Reopen the original client’s plan.");
@@ -12063,6 +12069,7 @@ function openBehaviorGraphModal(behaviorId) {
   requestAnimationFrame(() => {
     if (programGraphModalCanvas.dataset.behaviorChart !== behaviorId) return;
     drawBehaviorMeasurementChart(programGraphModalCanvas, chart.series, {
+      objectiveBehavior: chart.behavior,
       yStep: 1,
       yLabel: "frequency",
       emptyMessage: "No behavior data for this behavior",
@@ -15085,7 +15092,9 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
   const range = options.range || behaviorGraphRange();
   const allSeries = options.allSeries || behaviorChartSeries(currentSessions().slice().reverse());
   const visibleIds = options.visibleBehaviorIds || visibleBehaviorIds();
-  const charts = filterSeriesPointsByDateRange(behaviorChartSeries(sessions, context?.behaviors), range, {
+  const behaviors = context?.behaviors || clientBehaviors();
+  const objectivesById = new Map(behaviors.map(behavior => [behavior.id, behavior]));
+  const charts = filterSeriesPointsByDateRange(behaviorChartSeries(sessions, behaviors), range, {
     includeSeriesIds: visibleIds
   }).map((series) => ({
     behaviorId: series.meta?.behaviorId || series.name,
@@ -15115,6 +15124,7 @@ function drawBehaviorChartSet(sessions, container, chartAttribute, options = {})
     const graphKey = graphTrendKey("behavior", chart.behaviorId);
     const phaseConfig = context ? snapshotPhaseConfig(context, graphKey) : graphPhaseConfig(graphKey, chart.series);
     const gate = drawBehaviorMeasurementChart(container.querySelector(`[data-${chartAttribute}="${index}"]`), chart.series, {
+      objectiveBehavior: objectivesById.get(chart.behaviorId),
       behaviorPhaseEnd: options.behaviorPhaseEnd,
       showReportValues: isReportChart,
       overviewMarkers: options.overviewMarkers,
