@@ -11206,21 +11206,19 @@ function renderPlanBehaviorSection(behaviors) {
   const active = behaviors.filter(behavior => behavior.status !== "inactive");
   const retired = behaviors.filter(behavior => behavior.status === "inactive");
   const row = (behavior, isRetired) => `
-    <div class="plan-target">
-      <label>Behavior
-        <input type="text" value="${escapeHtml(behavior.name || "")}" data-behavior-name="${escapeHtml(behavior.id)}" aria-label="Behavior name" ${isRetired ? "readonly" : ""}>
-      </label>
-      <span class="muted">${isRetired ? "Retired — historical data retained" : "Active"}</span>
-      <div class="button-row">
-        ${canEditClinical() ? `<button type="button" class="secondary-button" aria-expanded="false" data-manage-behavior-phase="${escapeHtml(behavior.id)}">Manage phases</button>` : ""}
-        ${canEditClinical() ? `<button type="button" class="secondary-button" data-behavior-objectives="${escapeHtml(behavior.id)}">Objectives</button>` : ""}
+    <div class="plan-target plan-behavior-row">
+      <input type="text" value="${escapeHtml(behavior.name || "")}" data-behavior-name="${escapeHtml(behavior.id)}" aria-label="Behavior name" ${isRetired ? "readonly" : ""}>
+      <span class="muted" ${isRetired ? 'title="Retired — historical data retained"' : ""}>${isRetired ? "Retired" : "Active"}</span>
+      <div class="plan-behavior-actions" role="group" aria-label="Actions for ${escapeHtml(behavior.name || "")}">
         <button type="button" class="secondary-button" data-open-plan-behavior-graph="${escapeHtml(behavior.id)}">View graph</button>
+        ${canEditClinical() ? `<button type="button" class="secondary-button" data-behavior-objectives="${escapeHtml(behavior.id)}">Objectives</button>
+        <button type="button" class="secondary-button" aria-expanded="false" data-manage-behavior-phase="${escapeHtml(behavior.id)}">Manage phases</button>` : ""}
         <button type="button" class="secondary-button" data-set-plan-behavior-status="${escapeHtml(behavior.id)}" data-next-status="${isRetired ? "active" : "inactive"}">${isRetired ? "Reactivate" : "Retire behavior"}</button>
       </div>
       <div data-behavior-phase-editor style="grid-column: 1 / -1" hidden></div>
     </div>`;
   return `
-    <section class="plan-program">
+    <section class="plan-program plan-behaviors">
       <div class="plan-domain-heading">
         <h3>Behavior reduction</h3>
         <span>${active.length} active / ${retired.length} retired</span>

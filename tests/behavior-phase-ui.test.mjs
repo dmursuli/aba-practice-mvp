@@ -22,7 +22,13 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
     rows:[1,2].map(n=>({ id:String(n), label:"STO "+n, wording:"Reduce "+n, introduced:n===1?"2024-05-23":"2024-09-04", status:"Active", months:3, reduction:20*n })) };
   for (let month=1;month<=6;month++) sessions.push({ id:"past"+month, clientId:historical.id, date:"2024-"+String(month+5).padStart(2,"0")+"-04",
     agency:client.agency, serviceType:"97153", programs:[], behaviors:[{behaviorId:"b",frequency:0}] });
-  await writeFile(process.env.DB_PATH,JSON.stringify({clients:[client,historical],sessions,users:[],auditLog:[]}));
+  const longName = "Leaving the designated activity area during transitions between classroom and community activities";
+  const layoutClient = {...client,id:"layout",name:"Row layout",behaviors:[
+    {id:"short",name:"Calling out",status:"active"},
+    {id:"long",name:longName,status:"active"},
+    {id:"past",name:longName+" (previous)",status:"inactive"}
+  ]};
+  await writeFile(process.env.DB_PATH,JSON.stringify({clients:[client,historical,layoutClient],sessions,users:[],auditLog:[]}));
   const db = async () => JSON.parse(await readFile(process.env.DB_PATH,"utf8"));
   const {createAppServer}=await import("../server.js");
   const server=createAppServer();
@@ -261,5 +267,53 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
     await page.getByRole("button",{name:"Reactivate",exact:true}).click();
     await page.locator("[data-retired-behaviors]").waitFor({state:"detached"});
     assert.match(await behaviorTab.innerText(),/Behavior Reduction \(1\)/);
+  });
+
+  await t.test("behavior rows align across widths and preserve keyboard editing",async()=>{
+    await page.goto(url+"/?view=plan&client=layout");
+    await behaviorTab.click();
+    await page.locator("[data-retired-behaviors] summary").click();
+    const rows=page.locator(".plan-behavior-row");
+    assert.equal(await rows.count(),3);
+    for (const width of [1440,900,600,390]) {
+      await page.setViewportSize({width,height:900});
+      const layout=await rows.evaluateAll(items=>items.map(item=>{
+        const box=node=>node.getBoundingClientRect().toJSON();
+        const input=item.querySelector("input");
+        const buttons=[...item.querySelectorAll(".plan-behavior-actions button")];
+        return {row:box(item),name:box(input),status:box(item.querySelector("span")),readOnly:input.readOnly,
+          controls:buttons.map(box),labels:buttons.map(b=>b.textContent)};
+      }));
+      for (const [i,{row,name,status,readOnly,controls,labels}] of layout.entries()) {
+        assert.equal(readOnly,i===2);
+        assert.deepEqual(labels,["View graph","Objectives","Manage phases",i===2?"Reactivate":"Retire behavior"]);
+        assert.ok(name.right<=status.left && name.width>80,JSON.stringify({width,name,status}));
+        assert.ok(row.right<=width+1,JSON.stringify({width,row}));
+        assert.ok(Math.abs(row.height-layout[0].row.height)<1);
+        const lines=new Set(controls.map(b=>b.top));
+        assert.ok(lines.size<=(width===1440?1:2));
+        for(const [j,b] of controls.entries()){
+          assert.ok(b.left>=row.left-1 && b.right<=row.right+1 && b.bottom<=row.bottom);
+          assert.ok(b.top>=name.bottom || b.left>=status.right);
+          assert.ok(controls.slice(0,j).every(prev=>prev.right<=b.left || prev.bottom<=b.top));
+          assert.ok(Math.abs(b.left-layout[0].controls[j].left)<1);
+          if(width===1440) assert.ok(Math.abs(b.top+b.height/2-name.top-name.height/2)<1);
+        }
+      }
+    }
+    const input=page.locator('[data-behavior-name="long"]');
+    await input.fill(longName+" revised");
+    const response=page.waitForResponse(r=>r.url().endsWith("/plan") && r.request().method()==="PUT");
+    await input.press("Enter");
+    assert.ok((await response).ok());
+    await page.reload();
+    await behaviorTab.click();
+    assert.equal(await input.inputValue(),longName+" revised");
+    const actions=rows.nth(1).locator(".plan-behavior-actions button");
+    await actions.first().focus();
+    for(let i=1;i<4;i++){
+      await page.keyboard.press("Tab");
+      assert.ok(await actions.nth(i).evaluate(b=>document.activeElement===b));
+    }
   });
 });
