@@ -868,11 +868,17 @@ button:focus-visible {
   background: #ffffff;
 }
 
-#authorization-usage { grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); }
-#authorization-usage > div, .auth-service-grid fieldset { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.authorization-dialog { width: min(860px, 94vw); max-height: 90vh; border: 1px solid var(--line); border-radius: 12px; color: inherit; }
+.authorization-dialog::backdrop { background: rgb(15 32 50 / 45%); }
+#authorization-fields, .authorization-dialog form { display: grid; gap: 12px; }
+#authorization-history details { padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+#authorization-history summary { cursor: pointer; overflow-wrap: anywhere; }
+#authorization-history summary b { color: var(--brand-deep); text-decoration: underline; }
+.authorization-cards.summary-strip { grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); }
+.authorization-cards > div, .auth-service-grid fieldset { display: grid; align-content: start; gap: 8px; min-width: 0; }
 .auth-service-grid fieldset { padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
 .auth-service-grid output { display: block; font-weight: 600; }
-#authorization-usage .auth-warning {
+.authorization-cards .auth-warning {
   color: #852337; background: #fff0f1; border-left: 4px solid #a62640; padding: 8px; font-weight: 700;
 }
 

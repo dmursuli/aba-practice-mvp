@@ -36,6 +36,20 @@ export function authorizationAllowance(service = {}) {
   return { approvedUnits, approvedHours: approvedUnits === null ? null : approvedUnits / 4 };
 }
 
+export function hasAuthorization(period = {}) {
+  return Boolean(period.number || period.startDate || period.endDate || period.funder || period.notes
+    || Object.values(period.services || {}).some(service =>
+      [service?.units, service?.hours].some(value => String(value ?? "").trim() !== "")));
+}
+
+// Expiration is a date-based view of the current record, never an archive event.
+export function authorizationStatus(period, today) {
+  if (!hasAuthorization(period)) return "No authorization";
+  if (validDate(period.endDate) && period.endDate < today) return "Expired";
+  if (!validDate(period.startDate) || !validDate(period.endDate) || period.startDate > period.endDate) return "Check dates";
+  return period.startDate > today ? "Not yet effective" : "Active";
+}
+
 // Consume existing encounter records only. No ledger, cached usage, or writes.
 export function authorizationUtilization(client, sessions = [], period = client.profile?.authorization || {}) {
   const encounters = new Map();

@@ -112,12 +112,12 @@ for (const code of ['97151', '97153', '97155', '97156']) {
   const extract = name => app.match(new RegExp(`^function ${name}\\([^\\n]*\\{[\\s\\S]*?^}`, 'm'))[0];
   const sandbox = {
    currentClient: () => c, hasFullClientSessions:()=>true, state:{},
-   authorizationUsageByCode: () => usage,
+   renderAuthorizationHistory:()=>{}, authorizationUsageByCode: () => usage,
    authorizationUsage: {innerHTML: ''},
    authorizationUsageNote: {textContent: ''}
   };
   vm.createContext(sandbox);
-  for (const name of ['roundUsage', 'formatUsageNumber', 'renderAuthorizationUsage']) {
+  for (const name of ['roundUsage', 'formatUsageNumber', 'authorizationCards', 'renderAuthorizationUsage']) {
    vm.runInContext(extract(name), sandbox);
   }
   sandbox.renderAuthorizationUsage();

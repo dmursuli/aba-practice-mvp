@@ -1,4 +1,4 @@
-import { authorizationAllowance, authorizationCodes } from "./public/authorization-utilization.js";
+import { authorizationAllowance, authorizationCodes, authorizationUtilization, hasAuthorization } from "./public/authorization-utilization.js";
 import { annotationActivity, objectiveActivity, recordGraphActivity } from "./lib/behavior-soap-activity.mjs";
 import { sanitizeBehaviors } from "./lib/behavior-objectives.mjs";
 import { skillObservationValue } from "./public/skill-graph-measurements.js";
@@ -209,6 +209,14 @@ async function writeDb(db, deletedClientId = "") {
     const clients = new Map((db.clients || []).map(client => [client.id, client]));
     for (const live of current.clients || []) {
       if (live.id === deletedClientId) continue;
+      // Legacy whole-document writes cannot roll back a newer authorization transaction.
+      if (live.profile?.authorizationRevision) {
+        const target = clients.get(live.id);
+        if (!target) throw Object.assign(new Error("Client history changed. Reload before saving."), { status: 409 });
+        target.profile = { ...target.profile, authorization: live.profile.authorization,
+          authorizationRevision: live.profile.authorizationRevision,
+          ...(live.profile.authorizationHistory && { authorizationHistory: live.profile.authorizationHistory }) };
+      }
       const managed = Object.entries(live.profile?.graphPhaseLines || {}).filter(([key, lines]) =>
         (key.startsWith("parent:") || key.startsWith("behavior:")) && Array.isArray(lines) && lines.some(line => line?.historicalDecision));
       if (!managed.length) continue;
@@ -219,7 +227,8 @@ async function writeDb(db, deletedClientId = "") {
       } };
     }
     const auditIds = new Set((db.auditLog || []).map(entry => entry.id));
-    const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || behaviorPhaseAudit(entry.action) || refresh.has(entry.clientId))
+    const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || behaviorPhaseAudit(entry.action)
+        || entry.action?.startsWith("authorization-") || entry.details?.authorizationRevision || refresh.has(entry.clientId))
       && entry.clientId !== deletedClientId && !auditIds.has(entry.id));
     if (concurrent.length) db.auditLog = retainAuditHistory([...concurrent, ...(db.auditLog || [])]
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
@@ -2841,7 +2850,11 @@ export function createAppServer() {
         sendJson(res, 400, { errors: ["A report draft is required."] });
         return;
       }
-      if (!reportOnly && !String(payload.name || "").trim()) {
+      const authorizationAction = payload.authorizationAction;
+      if (authorizationAction && (reportOnly || !["archive", "replace"].includes(authorizationAction))) {
+        return sendJson(res, 400, { errors: ["Invalid authorization action."] });
+      }
+      if (!reportOnly && !authorizationAction && !String(payload.name || "").trim()) {
         sendJson(res, 400, { errors: ["Client name is required."] });
         return;
       }
@@ -2854,6 +2867,14 @@ export function createAppServer() {
             throw Object.assign(new Error("You cannot access this client."), { status: 403 });
           }
           const before = clientProfileAuditSnapshot(client);
+          if (authorizationAction) {
+            const event = changeAuthorization(client, payload, actor, current.sessions || []);
+            logAudit(current, req, actor, event.action, { clientId: client.id, details: {
+              before: before.authorization, after: clientProfileAuditSnapshot(client).authorization,
+              historyId: event.historyId, authorizationRevision: client.profile.authorizationRevision
+            } });
+            return current;
+          }
           const previousReport = client.profile?.funderReport || {};
           const previousSnapshot = previousReport.clinicalSnapshot;
           let snapshotEvent = null;
@@ -2899,6 +2920,7 @@ export function createAppServer() {
               before,
               after,
               changes: diffObjects(before, after),
+              ...(client.profile.authorizationRevision && { authorizationRevision: client.profile.authorizationRevision }),
               ...(snapshotEvent ? { reportClinicalSnapshot: snapshotEvent } : {})
             }
           });
@@ -6562,8 +6584,22 @@ function updateClientRecord(client, payload, actor = null) {
   client.dob = text(payload.dob);
   client.defaultSetting = text(payload.defaultSetting) || "Clinic";
   client.status = payload.status === "archived" ? "archived" : "active";
+  const profile = sanitizeClientProfile(payload, client.profile?.authorization);
+  const previous = client.profile?.authorization;
+  let revision = client.profile?.authorizationRevision || 0;
+  if (JSON.stringify(previous || {}) !== JSON.stringify(profile.authorization) &&
+      (hasAuthorization(previous) || hasAuthorization(profile.authorization))) {
+    checkAuthorizationRevision(client, payload);
+    if (previous && ["number", "startDate", "endDate"].some(key => previous[key] && previous[key] !== profile.authorization[key])) {
+      throw Object.assign(new Error("Use New Authorization to replace a saved number or period."), { status: 409 });
+    }
+    validateAuthorizationPeriod(profile.authorization, client.profile?.authorizationHistory || []);
+    revision++;
+  }
   client.profile = {
-    ...sanitizeClientProfile(payload, client.profile?.authorization),
+    ...profile,
+    ...(revision && { authorizationRevision: revision }),
+    ...(client.profile?.authorizationHistory && { authorizationHistory: client.profile.authorizationHistory }),
     documents: client.profile?.documents || [],
     ...(existingServiceLocations.length ? { serviceLocations: existingServiceLocations } : {})
   };
@@ -6895,6 +6931,50 @@ function sanitizeWorkflowBoard(board) {
       done: Boolean(item.done)
     }))
   }));
+}
+
+function checkAuthorizationRevision(client, payload) {
+  if ((payload.authorizationRevision ?? 0) !== (client.profile?.authorizationRevision || 0)) {
+    throw Object.assign(new Error("Authorization changed. Reload the client before saving."), { status: 409 });
+  }
+}
+
+function validateAuthorizationPeriod(period, history, requireDates = false) {
+  const { startDate, endDate } = period;
+  if (((requireDates || startDate) && !isValidDateOnly(startDate)) ||
+      ((requireDates || endDate) && !isValidDateOnly(endDate)) || (startDate && endDate && startDate > endDate)) {
+    throw Object.assign(new Error("Enter a valid authorization start and end date in chronological order."), { status: 400 });
+  }
+  if (startDate && endDate && history.some(item => item.authorization.startDate === startDate
+      && item.authorization.endDate === endDate && item.authorization.number === period.number)) {
+    throw Object.assign(new Error("That authorization number and date range already exist."), { status: 409 });
+  }
+}
+
+function changeAuthorization(client, payload, actor, sessions) {
+  checkAuthorizationRevision(client, payload);
+  const profile = client.profile || {};
+  const prior = profile.authorization || {};
+  const history = profile.authorizationHistory || [];
+  const archive = payload.authorizationAction === "archive";
+  const existing = hasAuthorization(prior);
+  if (archive && (!existing || payload.confirmed !== true)) {
+    throw Object.assign(new Error("Confirm archiving an existing authorization."), { status: existing ? 400 : 409 });
+  }
+  // Start from blank fields so a missing allowance never inherits a previous approval.
+  const next = profileAuthorization(archive ? {} : payload);
+  if (!archive) validateAuthorizationPeriod(next, existing ? [{ authorization: prior }, ...history] : history, true);
+  const now = new Date().toISOString();
+  const entry = existing ? {
+    id: crypto.randomUUID(), authorization: prior, status: archive ? "Archived" : "Superseded",
+    archivedAt: now, archivedBy: actor.id, archivedByName: actor.name || actor.username,
+    snapshot: { capturedAt: now, rows: authorizationUtilization(client, sessions, prior) }
+  } : null;
+  client.profile = { ...profile, authorization: next, authorizationRevision: (profile.authorizationRevision || 0) + 1,
+    ...(entry && { authorizationHistory: [entry, ...history] }) };
+  client.updatedAt = now;
+  return { action: archive ? "authorization-archived" : existing ? "authorization-replaced" : "authorization-created",
+    historyId: entry?.id };
 }
 
 function profileAuthorization(payload, previous) {

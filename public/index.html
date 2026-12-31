@@ -511,8 +511,16 @@
           </section>
           <section class="report-form-section" aria-labelledby="authorization-title">
             <div class="block-heading">
-              <h3 id="authorization-title">Authorization</h3>
+              <h3 id="authorization-title">Current Authorization</h3>
+              <div class="button-row">
+                <button id="new-authorization" class="secondary-button" type="button">New Authorization</button>
+                <button id="archive-authorization" class="secondary-button" type="button">Archive Authorization</button>
+              </div>
             </div>
+            <p id="authorization-status"></p>
+            <p class="muted">Use New Authorization to replace a saved number or date range. Save profile updates the allowances for this period.</p>
+            <p id="authorization-message" role="status"></p>
+            <div id="authorization-fields">
             <div class="form-grid">
               <label>
                 Authorization number
@@ -554,13 +562,16 @@
                 <label>Approved Hours<output id="auth97151Hours" for="auth97151Units"></output></label>
               </fieldset>
             </div>
-            <h4>Saved authorization and service usage</h4>
-            <div id="authorization-usage" class="summary-strip"></div>
-            <p id="authorization-usage-note" class="muted"></p>
             <label>
               Authorization notes
               <textarea name="authorizationNotes" rows="3" placeholder="Administrative notes, unit breakdown, restrictions, or reauthorization reminders"></textarea>
             </label>
+            </div>
+            <h4>Saved authorization and service usage</h4>
+            <div id="authorization-usage" class="summary-strip authorization-cards"></div>
+            <p id="authorization-usage-note" class="muted"></p>
+            <h3>Authorization History</h3>
+            <div id="authorization-history" class="stack"></div>
           </section>
           <section class="report-form-section" aria-labelledby="assessment-admin-title">
             <div class="block-heading">

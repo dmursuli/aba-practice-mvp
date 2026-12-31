@@ -4,7 +4,7 @@ import { openObjectiveEditor } from "./behavior-objective-editor.js";
 import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
 import { buildParentTrainingChartModels, firstParentObservations } from "./parent-training-graphs.js";
-import { authorizationAllowance, authorizationCodes, authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
+import { authorizationAllowance, authorizationCodes, authorizationStatus, hasAuthorization, authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
 import { sanitizeClinicalSnapshot, snapshotPhaseConfig, reportSnapshotDisclosure } from "./report-snapshot.js";
 import { recordGraphPhaseDecision, recordProgramClinicalAction, discardSessionDraft, assignClientProvider, cancelAppointment, completeSessionDraft, createAppointment, createProviderAvailability, createProviderZones, createRecurringSeries, createAuditEvent, createClient, createClientServiceLocation, createRbtFidelityObservation, createSession, createSessionDraft, createUser, deactivateClientServiceLocation, deactivateProviderAvailability, deactivateProviderZones, deleteClient, deleteClientDocument, deleteSession, deleteSessionBehaviorData, deleteSessionParentGoalData, deleteSessionTargetData, findSchedulingProviderMatches, getAppointment, getAppointmentOptions, getAppointments, getAuditLog, getClientAssignments, getClientSessions, getClientTargetReviews, getCurrentUser, getData, getHistoricalImportBatches, getHistoricalImportDuplicateMetadata, getPracticeBackup, getProviderAvailability, getProviderAvailabilityProfiles, getProviderZoneProfiles, getProviderZones, getRbtFidelityHistory, getRecoverableDrafts, getSchedulingCapacity, getSessionDraft, getUsers, getVisibleSessions, importHistoricalData, listSessionDrafts, login, logout, preserveDrafts, removeClientProvider, resendSignInCode, restorePracticeBackup, rollbackHistoricalImport, setPrimaryClientServiceLocation, setupVerificationEmail, touchSession, updateAppointment, updateProviderAvailability, updateProviderZones, updateRecurringEntireSeriesFuture, updateRecurringThisAndFuture, updateClientGraphPhaseLines, updateClientPlan, updateClientProfile, updateClientServiceLocation, updateClientWorkflow, updateNote, updateSessionDraft, updateUser, uploadClientDocument, verifySignInCode } from "./api.js";
 import { behaviorPhaseAt, behaviorPhaseRecords, clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
@@ -1300,6 +1300,8 @@ function bindEvents() {
   discardSessionDraftButton?.addEventListener("click", discardDurableSessionDraft);
   checkSessionDraftButton?.addEventListener("click", refreshDurableSessionDraftOffer);
   clientProfileForm.addEventListener("submit", handleClientProfileSubmit);
+  document.getElementById("new-authorization").addEventListener("click", openNewAuthorization);
+  document.getElementById("archive-authorization").addEventListener("click", archiveAuthorization);
   clientProfileForm.addEventListener("input", event => {
     const code = event.target.dataset.authorizationUnits;
     if (code) displayApprovedHours(code);
@@ -3233,10 +3235,10 @@ function readFileAsText(file) {
   });
 }
 
-function displayApprovedHours(code) {
-  const units = clientProfileForm.elements["auth" + code + "Units"].value;
-  const { approvedHours } = authorizationAllowance({ units });
-  document.getElementById("auth" + code + "Hours").value = approvedHours === null
+function displayApprovedHours(code, form = clientProfileForm) {
+  const input = form.elements["auth" + code + "Units"];
+  const { approvedHours } = authorizationAllowance({ units: input.value });
+  input.closest("fieldset").querySelector("output").value = approvedHours === null
     ? "Enter approved units" : formatUsageNumber(approvedHours);
 }
 
@@ -3265,6 +3267,7 @@ function readClientProfileForm() {
     masteryConsecutiveSessions: values.get("masteryConsecutiveSessions"),
     stagnantConsecutiveSessions: values.get("stagnantConsecutiveSessions"),
     stagnantMinimumGain: values.get("stagnantMinimumGain"),
+    authorizationRevision: Number(clientProfileForm.dataset.authorizationRevision),
     authorizationNumber: values.get("authorizationNumber"),
     funder: values.get("funder"),
     authorizationStart: values.get("authorizationStart"),
@@ -3689,6 +3692,8 @@ function syncClientProfileForm() {
   if (!client) {
     closeServiceLocationEditor();
     renderClientServiceLocations();
+    renderAuthorizationUsage();
+    document.getElementById("authorization-message").textContent = "";
     return;
   }
   managementClientSelect.value = client.id;
@@ -3705,18 +3710,7 @@ function syncClientProfileForm() {
   clientProfileForm.elements.masteryConsecutiveSessions.value = client.profile?.masteryCriteria?.consecutiveSessions || 2;
   clientProfileForm.elements.stagnantConsecutiveSessions.value = client.profile?.masteryCriteria?.stagnantConsecutiveSessions || 3;
   clientProfileForm.elements.stagnantMinimumGain.value = client.profile?.masteryCriteria?.stagnantMinimumGain || 5;
-  clientProfileForm.elements.authorizationNumber.value = client.profile?.authorization?.number || "";
-  clientProfileForm.elements.funder.value = client.profile?.authorization?.funder || "";
-  clientProfileForm.elements.authorizationStart.value = client.profile?.authorization?.startDate || "";
-  clientProfileForm.elements.authorizationEnd.value = client.profile?.authorization?.endDate || "";
-  clientProfileForm.elements.authorizationNotes.value = client.profile?.authorization?.notes || "";
-  for (const code of authorizationCodes) {
-    const service = client.profile?.authorization?.services?.[code] || {};
-    const input = clientProfileForm.elements["auth" + code + "Units"];
-    input.value = service.units ?? "";
-    input.dataset.savedValue = input.value;
-    displayApprovedHours(code);
-  }
+  syncAuthorizationFields(client);
   clientProfileForm.elements.assessmentType.value = client.profile?.assessment?.type || "";
   clientProfileForm.elements.assessmentDate.value = client.profile?.assessment?.date || "";
   clientProfileForm.elements.assessmentConductedBy.value = client.profile?.assessment?.conductedBy || "";
@@ -8717,24 +8711,168 @@ function renderClientManagementSummary() {
   `;
 }
 
+function syncAuthorizationFields(client) {
+  const period = client.profile?.authorization || {};
+  const fields = clientProfileForm.elements;
+  clientProfileForm.dataset.authorizationRevision = client.profile?.authorizationRevision || 0;
+  fields.authorizationNumber.value = period.number || "";
+  fields.funder.value = period.funder || "";
+  fields.authorizationStart.value = period.startDate || "";
+  fields.authorizationEnd.value = period.endDate || "";
+  fields.authorizationNotes.value = period.notes || "";
+  for (const code of authorizationCodes) {
+    const input = fields["auth" + code + "Units"];
+    input.value = period.services?.[code]?.units ?? "";
+    input.dataset.savedValue = input.value;
+    displayApprovedHours(code);
+  }
+  document.getElementById("authorization-message").textContent = "";
+  document.getElementById("new-authorization").hidden = !canEditClinical();
+  document.getElementById("archive-authorization").hidden = !canEditClinical() || !hasAuthorization(period);
+}
+
+async function saveAuthorizationAction(client, changes) {
+  const updated = await updateClientProfile(client.id, changes);
+  replaceClientInState(updated);
+  if (currentClient()?.id !== client.id) return;
+  syncAuthorizationFields(updated);
+  renderAuthorizationUsage();
+  document.getElementById("authorization-message").textContent = changes.authorizationAction === "archive"
+    ? "Authorization archived." : "New authorization saved.";
+}
+
+async function archiveAuthorization(event) {
+  const client = currentClient();
+  const button = event.currentTarget;
+  if (!client || !canEditClinical() || button.disabled) return;
+  const period = client.profile.authorization;
+  if (!window.confirm(`Archive saved authorization ${period.number || ""} (${period.startDate || "?"} to ${period.endDate || "?"})? This saves a utilization snapshot and clears the current authorization. Unsaved authorization edits are excluded.`)) return;
+  button.disabled = true;
+  try {
+    await saveAuthorizationAction(client, { authorizationAction: "archive", confirmed: true,
+      authorizationRevision: Number(clientProfileForm.dataset.authorizationRevision) });
+  } catch (error) {
+    document.getElementById("authorization-message").textContent = error.message;
+  } finally { button.disabled = false; }
+}
+
+function openNewAuthorization() {
+  const client = currentClient();
+  if (!client || !canEditClinical()) return;
+  const authorizationRevision = Number(clientProfileForm.dataset.authorizationRevision);
+  const dialog = document.createElement("dialog");
+  dialog.className = "authorization-dialog";
+  dialog.setAttribute("aria-labelledby", "new-authorization-title");
+  dialog.innerHTML = `<form>
+    <h3 id="new-authorization-title">New Authorization</h3>
+    <p>Saving preserves the previous saved authorization and its utilization snapshot in history. Usage is based on the new dates, including any overlapping days.</p>
+    <p role="alert" class="form-message"></p>
+    <div class="button-row"><button type="submit" class="primary-button">Save Authorization</button>
+    <button type="button" class="secondary-button">Cancel</button></div>
+  </form>`;
+  const form = dialog.querySelector("form");
+  const fields = document.getElementById("authorization-fields").cloneNode(true);
+  fields.removeAttribute("id");
+  fields.querySelectorAll("[id]").forEach(node => node.id = "new-" + node.id);
+  fields.querySelectorAll("output").forEach(node => node.setAttribute("for", "new-" + node.getAttribute("for")));
+  fields.querySelectorAll("input,textarea").forEach(input => input.value = "");
+  form.querySelector("[role=alert]").before(...fields.children);
+  form.elements.authorizationStart.required = form.elements.authorizationEnd.required = true;
+  for (const code of authorizationCodes) displayApprovedHours(code, form);
+  form.oninput = event => {
+    if (event.target.dataset.authorizationUnits) displayApprovedHours(event.target.dataset.authorizationUnits, form);
+  };
+  form.querySelector("[type=button]").onclick = () => dialog.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (form.inert || client.id !== currentClient()?.id) return;
+    form.inert = true;
+    dialog.oncancel = event => event.preventDefault();
+    try {
+      await saveAuthorizationAction(client, { ...Object.fromEntries(new FormData(form)),
+        authorizationAction: "replace", authorizationRevision });
+      dialog.close();
+    } catch (error) {
+      form.querySelector("[role=alert]").textContent = error.message;
+      form.inert = false;
+      dialog.oncancel = null;
+    }
+  };
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function renderAuthorizationHistory(client, currentUsage) {
+  const history = document.getElementById("authorization-history");
+  const status = document.getElementById("authorization-status");
+  history.replaceChildren();
+  const period = client?.profile?.authorization || {};
+  const currentStatus = authorizationStatus(period, dateInputValue());
+  status.textContent = currentStatus === "Expired" ? "Expired · No longer valid for service" : currentStatus;
+  status.className = currentStatus === "Expired" ? "health-badge high" : "muted";
+  const entries = [...(client?.profile?.authorizationHistory || [])];
+  if (currentStatus === "Expired") entries.unshift({ status: currentStatus, authorization: period });
+  if (!entries.length) history.textContent = "No previous authorization periods.";
+  for (const entry of entries) {
+    const auth = entry.authorization;
+    const live = entry.snapshot ? null : currentUsage;
+    const rows = entry.snapshot?.rows || live;
+    const totals = rows?.[0]?.periodValid ? rows.map(row =>
+      row.code + " " + row.usedUnits + "/" + (row.approvedUnits ?? "—")).join(" · ") : "Unavailable";
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = `${auth.number || "No number"} · ${auth.startDate || "?"} to ${auth.endDate || "?"} · ${entry.status} · `;
+    const action = document.createElement("b");
+    action.textContent = "View Details";
+    const utilization = document.createElement("p");
+    utilization.className = "muted";
+    utilization.textContent = (entry.snapshot ? "Snapshot" : "Current") + " used/approved units · " + totals;
+    summary.append(action, utilization);
+    details.append(summary);
+    details.ontoggle = () => {
+      if (!details.open || details.children.length > 1) return;
+      const recalculated = live || (currentUsage ? authorizationUtilization(client, loadedSessions(), auth) : null);
+      const panel = document.createElement("section");
+      panel.innerHTML = `<p>${escapeHtml(auth.funder || "")} ${escapeHtml(auth.notes || "")}</p>
+        ${entry.snapshot ? `<h4>Archived Snapshot</h4>
+          <p>Captured ${escapeHtml(formatDateTime(entry.snapshot.capturedAt))} by ${escapeHtml(entry.archivedByName || entry.archivedBy)}</p>
+          <div class="summary-strip authorization-cards">${authorizationCards(entry.snapshot.rows, true)}</div>`
+          : "<p>Expired by date. No archive snapshot has been taken.</p>"}
+        <h4>Current Recalculation</h4>
+        ${recalculated ? `<div class="summary-strip authorization-cards">${authorizationCards(recalculated, true)}</div>`
+          : "<p>Complete service history is unavailable.</p>"}`;
+      details.append(panel);
+    };
+    history.append(details);
+  }
+}
+
 function renderAuthorizationUsage() {
   if (!authorizationUsage || !authorizationUsageNote) return;
   const client = currentClient();
+  const ready = client && hasFullClientSessions(client.id) && !state.sessionsLoading && !state.sessionsLoadedHasMore;
+  const usage = ready ? authorizationUsageByCode(client) : null;
+  renderAuthorizationHistory(client, usage);
   if (!client) {
     authorizationUsage.innerHTML = "";
     authorizationUsageNote.textContent = "";
     return;
   }
-  if (!hasFullClientSessions(client.id) || state.sessionsLoading || state.sessionsLoadedHasMore) {
+  if (!ready) {
     authorizationUsage.innerHTML = "";
     authorizationUsageNote.textContent = state.sessionsLoadError || "Loading complete service history…";
     return;
   }
-  const usage = authorizationUsageByCode(client);
-  authorizationUsage.innerHTML = usage.map(row => {
+  authorizationUsage.innerHTML = authorizationCards(usage);
+  authorizationUsageNote.textContent = "Utilization updates automatically from saved clinical services within the selected authorization period. Recorded hours use actual duration. Units round per encounter. Equivalent hours use 4 units per hour.";
+}
+
+function authorizationCards(usage, historical = false) {
+  return usage.map(row => {
     const hours = value => formatUsageNumber(value) + " hours";
     const units = value => formatUsageNumber(value) + " units";
-    const allowance = row.approvedUnits === null ? "Enter approved units"
+    const allowance = row.approvedUnits === null ? (historical ? "Units not recorded" : "Enter approved units")
       : units(row.approvedUnits) + " · " + hours(row.approvedHours) + " equivalent";
     const over = row.remainingUnits < 0;
     const balance = row.remainingUnits === null ? "Balance unavailable"
@@ -8750,7 +8888,6 @@ function renderAuthorizationUsage() {
       <span>Utilization · ${percent}</span>
     </div>`;
   }).join("");
-  authorizationUsageNote.textContent = "Utilization updates automatically from saved clinical services within the current authorization period. Recorded hours use actual duration. Units round per encounter. Equivalent hours use 4 units per hour.";
 }
 
 function authorizationUsageByCode(client) {

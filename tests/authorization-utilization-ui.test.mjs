@@ -78,7 +78,8 @@ test("units drive live hours and audited profile saves without rewriting unchang
   await save();
   await card("97156").getByText(/Enter approved units/).waitFor();
   assert.deepEqual((await db()).clients[0].profile.authorization.services["97156"],{hours:"",units:""});
-  const put = data=>page.request.put(url+"/api/clients/c/profile",{data:{name:client.name,...data}});
+  const put = async data=>page.request.put(url+"/api/clients/c/profile",{data:{name:client.name,
+    authorizationRevision:(await db()).clients[0].profile.authorizationRevision,...data}});
   assert.equal((await put({auth97155Units:"1.5"})).status(),400);
   assert.equal((await put({auth97155Units:-1})).status(),400);
   assert.equal((await put({auth97155Units:423,auth97155Hours:1})).status(),200);
