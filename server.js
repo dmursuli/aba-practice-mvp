@@ -209,6 +209,13 @@ async function writeDb(db, deletedClientId = "") {
     const clients = new Map((db.clients || []).map(client => [client.id, client]));
     for (const live of current.clients || []) {
       if (live.id === deletedClientId) continue;
+      if (live.soapHistoryRevision) {
+        const target = clients.get(live.id);
+        if (!target) throw Object.assign(new Error("Note history changed. Reload before saving."), { status: 409 });
+        for (const key of ["soapHistoryRevision", "note97155History", "note97155", "note97151History", "note97151", "legacyNote97155", "legacyNote97151"]) {
+          target[key] = live[key];
+        }
+      }
       // Legacy whole-document writes cannot roll back a newer authorization transaction.
       if (live.profile?.authorizationRevision) {
         const target = clients.get(live.id);
@@ -228,7 +235,7 @@ async function writeDb(db, deletedClientId = "") {
     }
     const auditIds = new Set((db.auditLog || []).map(entry => entry.id));
     const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || behaviorPhaseAudit(entry.action)
-        || entry.action?.startsWith("authorization-") || entry.details?.authorizationRevision || refresh.has(entry.clientId))
+        || entry.action?.startsWith("authorization-") || entry.details?.authorizationRevision || entry.action?.startsWith("soap-note-") || refresh.has(entry.clientId))
       && entry.clientId !== deletedClientId && !auditIds.has(entry.id));
     if (concurrent.length) db.auditLog = retainAuditHistory([...concurrent, ...(db.auditLog || [])]
       .sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
@@ -3340,6 +3347,16 @@ export function createAppServer() {
         if (!["admin", "bcba"].includes(actor?.role) || !canAccessClient(actor, client, current)) {
           throw Object.assign(new Error("You cannot access this client."), { status: 403 });
         }
+        if (payload.soapEdit) {
+          savePlanSoapEdit(client, payload.soapEdit, actor, current, req);
+          return current;
+        }
+        // Older plan clients may echo history, but cannot replace existing records.
+        for (const key of ["note97155History", "note97151History"]) {
+          if (client[key]?.length && payload[key] && JSON.stringify(payload[key]) !== JSON.stringify(client[key])) {
+            throw Object.assign(new Error("Note history changed. Reload before saving."), { status: 409 });
+          }
+        }
         const before = treatmentPlanAuditSnapshot(client);
         client.domains = sanitizeDomains(payload.domains || client.domains || []);
         const previousProgramIds = new Set((client.programs || []).map(program => program.id));
@@ -3365,24 +3382,21 @@ export function createAppServer() {
           change.behaviorActivity = objectiveActivity(previous?.reductionObjectives, behavior.reductionObjectives);
         }
         client.planChangeLog = [...existingLog, ...additions];
-        const note97151History = sanitizeNoteHistoryEntries(payload.note97151History ?? client.note97151History ?? [], "97151");
-        const note97155History = sanitizeNoteHistoryEntries(payload.note97155History ?? client.note97155History ?? [], "97155");
-        const rawNote97151 = String(payload.note97151 ?? client.note97151 ?? "").trim();
-        const rawNote97155 = String(payload.note97155 ?? client.note97155 ?? "").trim();
-        if (rawNote97151 && !note97151History.length) {
-          note97151History.unshift(createNoteHistoryEntry("97151", rawNote97151, {
-            date: client.profile?.assessment?.date || client.planUpdatedAt || client.updatedAt || client.createdAt
-          }));
+        // Support initial imports from legacy clients. Ordinary plan writes leave notes untouched.
+        for (const code of ["97151", "97155"]) {
+          const field = "note" + code;
+          const key = field + "History";
+          if (client[key]?.length || client[field] || (!payload[key]?.length && !payload[field])) continue;
+          const history = sanitizeNoteHistoryEntries(payload[key], code);
+          const raw = String(payload[field] || "").trim();
+          if (!history.length && raw) {
+            history.push(createNoteHistoryEntry(code, raw, {
+              date: (code === "97151" && client.profile?.assessment?.date) || client.planUpdatedAt || client.updatedAt || client.createdAt
+            }));
+          }
+          client[key] = history;
+          client[field] = history[0]?.note || "";
         }
-        if (rawNote97155 && !note97155History.length) {
-          note97155History.unshift(createNoteHistoryEntry("97155", rawNote97155, {
-            date: client.planUpdatedAt || client.updatedAt || client.createdAt
-          }));
-        }
-        client.note97151History = note97151History;
-        client.note97155History = note97155History;
-        client.note97151 = note97151History[0]?.note || rawNote97151;
-        client.note97155 = note97155History[0]?.note || rawNote97155;
         client.planUpdatedAt = new Date().toISOString();
         const after = treatmentPlanAuditSnapshot(client);
         logAudit(current, req, actor, "treatment-plan-updated", {
@@ -7288,6 +7302,52 @@ function sanitizePlanChangeLog(changes) {
   }));
 }
 
+function savePlanSoapEdit(client, { record, expectedUpdatedAt }, actor, db, req) {
+  const code = record?.serviceCode;
+  const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
+  if (!["97151", "97155"].includes(code) || !record.id || !String(record.note || "").trim()) fail("Enter note text before saving.");
+  const key = "note" + code + "History";
+  const history = client[key] || [];
+  const previous = history.find(item => item.id === record.id);
+  if (previous ? !expectedUpdatedAt || previous.updatedAt !== expectedUpdatedAt : expectedUpdatedAt !== null) {
+    fail("This note changed in another editor. Copy your edits and reload to review the latest version.", 409);
+  }
+  const status = normalizedSoapNoteStatus(record);
+  const locked = previous && normalizedSoapNoteStatus(previous) !== "draft";
+  if (Boolean(locked) !== (status === "amended")) fail("Only finalized notes may be amended. Finalized notes require an amendment.", 409);
+  if (status === "amended" && !record.amendmentReason?.trim()) fail("Amendment reason is required.");
+  const errors = validateSoapNotePayload(record);
+  if (errors.length) fail(errors.join(" "));
+  const now = new Date(Math.max(Date.now(), (Date.parse(previous?.updatedAt) || 0) + 1)).toISOString();
+  const [saved] = sanitizeNoteHistoryEntries([{
+    ...record, createdAt: previous?.createdAt || now, updatedAt: now,
+    sessionId: previous?.sessionId || record.sessionId || record.id,
+    lastSavedBy: status === "draft" ? actor.id : previous?.lastSavedBy,
+    lastSavedAt: status === "draft" ? now : previous?.lastSavedAt,
+    finalizedAt: locked ? previous.finalizedAt : status === "finalized" ? now : "",
+    finalizedBy: locked ? previous.finalizedBy : status === "finalized" ? actor.id : "",
+    finalizedSnapshot: previous?.finalizedSnapshot || null,
+    amendments: previous?.amendments || [],
+    amendedAt: locked ? now : "", amendedBy: locked ? actor.id : ""
+  }], code);
+  if (locked) {
+    const snapshot = ({note,date,startTime,endTime,setting,caregiverPresent,rbtPresent,providerSignature,providerCredential,signatureDate}) =>
+      ({note,date,startTime,endTime,setting,caregiverPresent,rbtPresent,providerSignature,providerCredential,signatureDate});
+    saved.amendments = [...saved.amendments, {
+      id: crypto.randomUUID(), reason: saved.amendmentReason, amendedAt: now, amendedBy: actor.id,
+      before: snapshot(previous), after: snapshot(saved)
+    }];
+  }
+  // Preserve unmatched legacy text without manufacturing a second clinical record.
+  const legacy = client["note" + code];
+  if (legacy && !history.some(item => item.note === legacy)) client["legacyNote" + code] ??= legacy;
+  client[key] = [saved, ...history.filter(item => item.id !== saved.id)];
+  client["note" + code] = saved.note;
+  client.soapHistoryRevision = crypto.randomUUID();
+  const action = status === "draft" ? "soap-note-draft-saved" : status === "amended" ? "soap-note-amended" : "soap-note-finalized";
+  logAudit(db, req, actor, action, { clientId: client.id, details: { serviceCode: code, noteId: saved.id, status } });
+}
+
 function sanitizeNoteHistoryEntries(entries, serviceCode) {
   if (!Array.isArray(entries)) return [];
   return entries
@@ -7303,7 +7363,7 @@ function sanitizeNoteHistoryEntries(entries, serviceCode) {
         id: String(entry.id || crypto.randomUUID()),
         sessionId: String(entry.sessionId || entry.id || ""),
         serviceCode,
-        note: String(entry.note || "").trim(),
+        note: String(entry.note || ""),
         date: String(entry.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
         createdAt: String(entry.createdAt || now),
         updatedAt: String(entry.updatedAt || entry.createdAt || now),
@@ -7346,7 +7406,7 @@ function sanitizeNoteHistoryEntries(entries, serviceCode) {
         } : null)
       };
     })
-    .filter((entry) => entry.note)
+    .filter((entry) => entry.note.trim())
     .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
 }
 
@@ -7405,7 +7465,7 @@ function ensureClientNoteHistories(db) {
     const legacy97155 = String(client.note97155 || "").trim();
     let note97151History = sanitizeNoteHistoryEntries(client.note97151History || [], "97151");
     let note97155History = sanitizeNoteHistoryEntries(client.note97155History || [], "97155");
-    if (legacy97151 && !note97151History.some((entry) => entry.note === legacy97151)) {
+    if (legacy97151 && !note97151History.length) {
       note97151History = [
         createNoteHistoryEntry("97151", legacy97151, {
           date: client.profile?.assessment?.date || client.planUpdatedAt || client.updatedAt || client.createdAt
@@ -7414,7 +7474,7 @@ function ensureClientNoteHistories(db) {
       ];
       changed = true;
     }
-    if (legacy97155 && !note97155History.some((entry) => entry.note === legacy97155)) {
+    if (legacy97155 && !note97155History.length) {
       note97155History = [
         createNoteHistoryEntry("97155", legacy97155, {
           date: client.planUpdatedAt || client.updatedAt || client.createdAt
@@ -7433,11 +7493,11 @@ function ensureClientNoteHistories(db) {
       client.note97155History = note97155History;
       changed = true;
     }
-    if (String(client.note97151 || "") !== latest97151) {
+    if (!legacy97151 && latest97151) {
       client.note97151 = latest97151;
       changed = true;
     }
-    if (String(client.note97155 || "") !== latest97155) {
+    if (!legacy97155 && latest97155) {
       client.note97155 = latest97155;
       changed = true;
     }

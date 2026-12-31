@@ -633,6 +633,14 @@ const INACTIVITY_WARNING_MS = 40 * 60 * 1000;
 const SESSION_TOUCH_DEBOUNCE_MS = 60 * 1000;
 const SOAP_SESSION_PAGE_SIZE = 40;
 
+const planNoteEdits = new Map();
+const soapEdits = new Map();
+const soapFields = [soapSubjective, soapObjective, soapAssessment, soapPlan, soapEditor, soapServiceDate,
+  soapSignatureDate, soapStartTime, soapEndTime, soapSetting, soapCaregiverPresent, soapRbtPresent,
+  soapProviderSignature, soapProviderCredential, soapAmendmentReason];
+let soapSaving = false;
+const soapEditKey = entry => JSON.stringify([state.activeClientId, entry?.key]);
+
 init().catch(handleBootstrapFailure);
 
 async function init() {
@@ -1399,19 +1407,38 @@ function bindEvents() {
   document.querySelector("#refresh-report-clinical")?.addEventListener("click", handleRefreshReportClinicalSnapshot);
   resumeFunderReportButton?.addEventListener("click", resumeSavedFunderReportDraft);
   generate97151Button.addEventListener("click", handleGenerate97151Note);
-  note97151Editor.addEventListener("blur", handleSave97151Note);
+  const saveAssessment = event => handleSave97151Note(event).catch(error => {
+    note97151Status.textContent = planNote97151Status.textContent = error.message;
+  });
+  note97151Editor.addEventListener("blur", saveAssessment);
   generatePlan97151Button.addEventListener("click", handleGenerate97151Note);
-  planNote97151Editor.addEventListener("blur", handleSave97151Note);
-  generate97155Button.addEventListener("click", handleGenerate97155Note);
+  planNote97151Editor.addEventListener("blur", saveAssessment);
+  generate97155Button.addEventListener("click", async () => {
+    if (planNoteEdits.has(state.activeClientId)) {
+      note97155Status.textContent = "Finish saving your edits before generating a note.";
+      return;
+    }
+    generate97155Button.disabled = true;
+    try { await handleGenerate97155Note(); render97155Note(); }
+    catch (error) { note97155Status.textContent = error.message; }
+    finally { generate97155Button.disabled = false; }
+  });
+  note97155Editor.addEventListener("input", () => {
+    const id = state.activeClientId;
+    const edit = planNoteEdits.get(id) || { record: latestNoteHistoryEntry("97155") || { id: cryptoId() } };
+    edit.text = note97155Editor.value;
+    planNoteEdits.set(id, edit);
+    note97155Status.textContent = "Unsaved changes.";
+  });
   note97155Editor.addEventListener("blur", handleSave97155Note);
   planReview.addEventListener("change", handlePlanStatusChange);
   planReview.addEventListener("click", handlePlanClick);
   programGraphModal?.addEventListener("click", handleProgramGraphModalClick);
   programGraphModal?.addEventListener("click", handleGraphPhaseLineClick);
   programGraphModal?.addEventListener("submit", handleGraphPhaseLineSubmit);
-  saveSoapDraftButton?.addEventListener("click", handleSaveSoapDraft);
-  finalizeButton.addEventListener("click", handleFinalize);
-  amendSoapNoteButton?.addEventListener("click", handleAmendSoapNote);
+  saveSoapDraftButton?.addEventListener("click", () => runSoapAction(handleSaveSoapDraft));
+  finalizeButton.addEventListener("click", () => runSoapAction(handleFinalize));
+  amendSoapNoteButton?.addEventListener("click", () => runSoapAction(handleAmendSoapNote));
   printSoapNoteButton.addEventListener("click", handlePrintSoapNote);
   downloadSoapTextButton.addEventListener("click", () => handleDownloadSoapNote("txt"));
   downloadSoapHtmlButton.addEventListener("click", () => handleDownloadSoapNote("html"));
@@ -1424,6 +1451,7 @@ function bindEvents() {
   ].forEach((field) => {
     field?.addEventListener("input", handleSoapTextInput);
   });
+  for (const field of soapFields) field.addEventListener("input", rememberSoapEdit);
   [auditClientFilter, auditUserFilter, auditActionFilter, auditStartFilter, auditEndFilter].forEach((field) => {
     field.addEventListener("input", renderAuditLog);
   });
@@ -1879,6 +1907,8 @@ function resetSensitiveState() {
   state.historicalImportDuplicateSessions = [];
   state.selectedSessionId = null;
   state.selectedSoapEntryKey = "";
+  soapEdits.clear();
+  planNoteEdits.clear();
   state.activeClientId = "";
   state.graphPhaseSaves = new Map();
   state.reportCustomPhaseLines = {};
@@ -4568,7 +4598,7 @@ function buildWorkspaceUrl({ view = currentView(), clientId = state.activeClient
 }
 
 function syncWorkspaceUrl(view = currentView()) {
-  window.history.replaceState({}, "", buildWorkspaceUrl({ view }).toString());
+  window.history.replaceState(window.history.state, "", buildWorkspaceUrl({ view }).toString());
 }
 
 function handleViewTabClick(event, view) {
@@ -10819,11 +10849,7 @@ function renderSoapSummary() {
     : entry?.type === "97155"
       ? formatDate(entry.record?.date || "")
       : (session ? formatDate(session.date) : "None");
-  const statusLabel = entry?.type === "97151"
-    ? (String(entry?.note || "").trim() ? "Saved" : "Not generated")
-    : entry?.type === "97155"
-      ? (String(entry?.note || "").trim() ? "Saved" : "Not generated")
-      : (session?.finalized ? "Finalized" : "Draft");
+  const statusLabel = entry ? soapStatusLabelText(soapEntryStatus(entry)) : "No note";
   const activityLabel = entry ? soapEntryActivityLabel(entry) : "No note selected";
   soapCodeLabel.textContent = serviceCode;
   soapClientSummary.innerHTML = client
@@ -12328,6 +12354,24 @@ async function savePlan(
   note97155History = currentClient()?.note97155History || [],
   note97151History = currentClient()?.note97151History || []
 ) {
+  // A note edit must never resubmit a treatment plan or another note's history.
+  const client = currentClient();
+  const record = [note97155History[0], note97151History[0]].find(item => item && "expectedUpdatedAt" in item);
+  if (record) {
+    const { expectedUpdatedAt, ...fields } = record;
+    const updated = await updateClientPlan(client.id, { soapEdit: { record: fields, expectedUpdatedAt } });
+    const key = "note" + record.serviceCode;
+    const saved = updated?.[key + "History"]?.find(item => item.id === record.id);
+    if (!saved || saved.note !== record.note || saved.noteStatus !== record.noteStatus || saved.updatedAt === expectedUpdatedAt) {
+      throw new Error("The server did not confirm this note. Review before retrying.");
+    }
+    const target = state.clients.find(item => item.id === client.id);
+    if (target) {
+      target[key] = updated[key];
+      target[key + "History"] = updated[key + "History"];
+    }
+    return;
+  }
   const changes = Array.isArray(change) ? change.filter(Boolean) : (change ? [change] : []);
   const changeDate = currentPlanChangeDate();
   const changeContext = changes.length ? current97155SessionContext({ create: true, date: changeDate }) : null;
@@ -12345,10 +12389,6 @@ async function savePlan(
     programs,
     behaviors,
     planChangeLog,
-    note97155,
-    note97151,
-    note97155History,
-    note97151History,
     rbtPerformanceAreas
   });
   replaceClient(updated);
@@ -12433,11 +12473,12 @@ function upsertNoteHistoryEntry(serviceCode, record) {
     ...record,
     serviceCode,
     id: record.id || (matchesCurrentSession ? latest.id : cryptoId()),
+    expectedUpdatedAt: record.expectedUpdatedAt ?? existing?.updatedAt ?? (!record.id && matchesCurrentSession ? latest.updatedAt : null),
     createdAt: existing?.createdAt || (matchesCurrentSession ? latest.createdAt : (record.createdAt || new Date().toISOString())),
     updatedAt: new Date().toISOString()
   };
   const remaining = entries.filter((entry) => entry.id !== normalized.id);
-  return [normalized, ...remaining].sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  return [normalized, ...remaining];
 }
 
 function confirmRegenerateNote(serviceCode, nextNote, selected = selectedNoteHistoryEntry(serviceCode)) {
@@ -12742,10 +12783,11 @@ async function handleGenerate97151Note() {
   renderSoapSummary();
 }
 
-async function handleSave97151Note() {
-  const note = document.activeElement === planNote97151Editor ? planNote97151Editor.value : note97151Editor.value;
+async function handleSave97151Note(event) {
+  const note = event.currentTarget.value;
   const values = new FormData(reportForm);
-  const selected = selectedNoteHistoryEntry("97151");
+  const selected = latestNoteHistoryEntry("97151");
+  if (note === (selected?.note || "")) return;
   if (selected && ["finalized", "amended"].includes(soapEntryStatus({ type: "97151", record: selected }))) {
     note97151Status.textContent = "Finalized 97151 notes require the amendment workflow.";
     planNote97151Status.textContent = "Finalized 97151 notes require the amendment workflow.";
@@ -12785,7 +12827,7 @@ async function handleSave97151Note() {
 }
 
 function render97151Note() {
-  const note = currentClient()?.note97151 || "";
+  const note = latestNoteHistoryEntry("97151")?.note ?? currentClient()?.note97151 ?? "";
   note97151Editor.value = note;
   planNote97151Editor.value = note;
   note97151Status.textContent = "";
@@ -12793,48 +12835,71 @@ function render97151Note() {
 }
 
 async function handleSave97155Note() {
-  const sessionDetails = readBcbaSessionDetails();
-  const selected = selectedNoteHistoryEntry("97155");
-  if (selected && ["finalized", "amended"].includes(soapEntryStatus({ type: "97155", record: selected }))) {
-    note97155Status.textContent = "Finalized 97155 notes require the amendment workflow.";
+  const id = state.activeClientId;
+  const edit = planNoteEdits.get(id);
+  if (!edit || edit.saving) return;
+  const selected = edit.record;
+  if (edit.text === (selected?.note || "")) {
+    planNoteEdits.delete(id);
+    render97155Note();
     return;
   }
+  edit.saving = true;
+  note97155Editor.readOnly = true;
+  note97155Status.textContent = "Saving…";
+  try {
+    await persist97155Edit(selected, edit.text);
+    planNoteEdits.delete(id);
+    if (state.activeClientId !== id) return;
+    render97155Note();
+    note97155Status.textContent = "97155 note saved.";
+    renderHistory();
+    renderNote();
+    renderSoapSummary();
+  } catch (error) {
+    if (state.activeClientId === id) note97155Status.textContent = error.message;
+  } finally {
+    edit.saving = false;
+    if (state.activeClientId === id) render97155Note();
+  }
+}
+
+async function persist97155Edit(selected, text) {
+  const sessionDetails = readBcbaSessionDetails();
   const note97155History = upsertNoteHistoryEntry("97155", draftNoteHistoryMetadata({
     ...selected,
-    note: note97155Editor.value,
+    note: text,
+    expectedUpdatedAt: selected?.updatedAt,
     date: selected?.date || sessionDetails.date,
-    providerSignature: selected?.providerSignature || sessionDetails.providerSignature,
-    providerCredential: selected?.providerCredential || sessionDetails.providerCredential,
-    startTime: selected?.startTime || sessionDetails.startTime,
-    endTime: selected?.endTime || sessionDetails.endTime,
-    setting: selected?.setting || sessionDetails.setting,
+    providerSignature: selected?.providerSignature ?? sessionDetails.providerSignature,
+    providerCredential: selected?.providerCredential ?? sessionDetails.providerCredential,
+    startTime: selected?.startTime ?? sessionDetails.startTime,
+    endTime: selected?.endTime ?? sessionDetails.endTime,
+    setting: selected?.setting ?? sessionDetails.setting,
     activityLabel: selected?.activityLabel || "Treatment planning / protocol modification"
   }));
   await savePlan(
     clientPrograms(),
     clientBehaviors(),
     null,
-    note97155Editor.value,
+    text,
     clientDomains(),
     clientRbtPerformanceAreas(),
     currentClient()?.note97151 || "",
     note97155History,
     currentClient()?.note97151History || []
   );
-  if (note97155Editor.value.trim()) {
-    state.selectedSoapEntryKey = soapNoteEntryKey("97155", note97155History[0].id);
-  } else if (parseSoapNoteEntryKey(state.selectedSoapEntryKey)?.serviceCode === "97155") {
-    state.selectedSoapEntryKey = "";
-  }
-  note97155Status.textContent = "97155 note saved.";
-  renderHistory();
-  renderNote();
-  renderSoapSummary();
 }
 
 function render97155Note() {
-  note97155Editor.value = currentClient()?.note97155 || "";
-  note97155Status.textContent = "";
+  if (note97155Status.dataset.client !== state.activeClientId) {
+    note97155Status.dataset.client = state.activeClientId;
+    note97155Status.textContent = "";
+  }
+  const edit = planNoteEdits.get(state.activeClientId);
+  const record = edit ? edit.record : latestNoteHistoryEntry("97155");
+  note97155Editor.value = edit?.text ?? record?.note ?? currentClient()?.note97155 ?? "";
+  note97155Editor.readOnly = Boolean(edit?.saving || (record && soapEntryStatus({type:"97155", record}) !== "draft"));
 }
 
 function renderRbtFidelityRows() {
@@ -13064,7 +13129,9 @@ function renderHistory() {
     return collection;
   }, []);
   if (!state.selectedSoapEntryKey) {
-    const defaultSessionEntry = entries.find((entry) => entry.type === "session") || entries[0] || null;
+    const last = window.history.state?.soap;
+    const restored = last?.client === state.activeClientId && entries.find(entry => entry.key === last.key);
+    const defaultSessionEntry = restored || entries.find((entry) => entry.type === "session") || entries[0] || null;
     if (defaultSessionEntry) {
       state.selectedSoapEntryKey = defaultSessionEntry.key;
       if (defaultSessionEntry.session?.id) state.selectedSessionId = defaultSessionEntry.session.id;
@@ -15222,10 +15289,40 @@ function soapStatusClass(status) {
   return "medium";
 }
 
+function rememberSoapEdit() {
+  const entry = selectedSoapEntry();
+  if (!entry) return;
+  const key = soapEditKey(entry);
+  soapEdits.set(key, {
+    updatedAt: soapEdits.get(key)?.updatedAt ?? entry.record?.updatedAt,
+    amendment: state.soapAmendmentModeKey === entry.key,
+    values: soapFields.map(field => field.value)
+  });
+  noteStatus.textContent = "Unsaved changes.";
+}
+
+async function runSoapAction(action) {
+  if (soapSaving) return;
+  soapSaving = true;
+  try {
+    const pending = action();
+    setSoapControlsDisabled(true);
+    for (const button of [saveSoapDraftButton, finalizeButton, amendSoapNoteButton]) button.disabled = true;
+    await pending;
+  } catch (error) {
+    noteStatus.textContent = error.message;
+  } finally {
+    soapSaving = false;
+    renderNote();
+  }
+}
+
 function parseSoapSections(note) {
   const result = { subjective: "", objective: "", assessment: "", plan: "" };
   const labels = { S: "subjective", O: "objective", A: "assessment", P: "plan" };
-  const text = String(note || "").trim();
+  const text = String(note || "");
+  const canonical = text.match(/^S: ([\s\S]*?)\n\nO: ([\s\S]*?)\n\nA: ([\s\S]*?)\n\nP: ([\s\S]*)$/);
+  if (canonical) return {subjective:canonical[1], objective:canonical[2], assessment:canonical[3], plan:canonical[4]};
   const matches = [...text.matchAll(/(?:^|\n)([SOAP]):\s*/g)];
   if (!matches.length) {
     result.subjective = text;
@@ -15242,13 +15339,13 @@ function parseSoapSections(note) {
 
 function composeSoapNoteFromSectionFields() {
   return [
-    `S: ${String(soapSubjective?.value || "").trim()}`,
+    `S: ${soapSubjective?.value || ""}`,
     "",
-    `O: ${String(soapObjective?.value || "").trim()}`,
+    `O: ${soapObjective?.value || ""}`,
     "",
-    `A: ${String(soapAssessment?.value || "").trim()}`,
+    `A: ${soapAssessment?.value || ""}`,
     "",
-    `P: ${String(soapPlan?.value || "").trim()}`
+    `P: ${soapPlan?.value || ""}`
   ].join("\n");
 }
 
@@ -15258,7 +15355,7 @@ function setSoapSectionFields(note) {
   if (soapObjective) soapObjective.value = sections.objective;
   if (soapAssessment) soapAssessment.value = sections.assessment;
   if (soapPlan) soapPlan.value = sections.plan;
-  if (soapEditor) soapEditor.value = composeSoapNoteFromSectionFields();
+  if (soapEditor) soapEditor.value = note;
 }
 
 function handleSoapTextInput(event) {
@@ -15323,7 +15420,6 @@ function soapMetadataSummary(entry) {
 }
 
 function readSoapEditorPayload(action = "save-draft") {
-  if (soapEditor) soapEditor.value = composeSoapNoteFromSectionFields();
   return {
     action,
     soapNote: soapEditor?.value || "",
@@ -15387,29 +15483,14 @@ function ensureSoapPayloadConfirmed(entry, payload) {
   return true;
 }
 
-function soapRecordSnapshot(record = {}) {
-  return {
-    note: String(record.note || record.soapNote || ""),
-    date: String(record.date || ""),
-    startTime: String(record.startTime || ""),
-    endTime: String(record.endTime || ""),
-    setting: String(record.setting || ""),
-    caregiverPresent: Boolean(record.caregiverPresent),
-    rbtPresent: Boolean(record.rbtPresent),
-    providerSignature: String(record.providerSignature || ""),
-    providerCredential: String(record.providerCredential || ""),
-    signatureDate: String(record.signatureDate || "")
-  };
-}
-
 function noteHistoryRecordFromPayload(entry, payload, status) {
   const now = new Date().toISOString();
   const existing = entry?.record || {};
   const finalized = status === "finalized" || status === "amended";
-  const previousSnapshot = existing.finalizedSnapshot || (existing.finalized ? soapRecordSnapshot(existing) : null);
   const base = {
     ...existing,
     id: existing.id || cryptoId(),
+    createdAt: existing.createdAt || now,
     sessionId: String(existing.sessionId || ""),
     serviceCode: entry?.type === "97151" ? "97151" : entry?.type === "97155" ? "97155" : existing.serviceCode || "",
     note: payload.soapNote,
@@ -15427,39 +15508,17 @@ function noteHistoryRecordFromPayload(entry, payload, status) {
     finalized,
     updatedAt: now
   };
-  if (!base.createdAt) base.createdAt = now;
   if (status === "draft") {
     base.lastSavedAt = now;
     base.lastSavedBy = state.currentUser?.id || "";
   }
-  if (status === "finalized") {
-    base.finalizedAt = existing.finalizedAt || now;
-    base.finalizedBy = existing.finalizedBy || state.currentUser?.id || "";
-    base.finalizedSnapshot = previousSnapshot || soapRecordSnapshot(base);
-  }
-  if (status === "amended") {
-    base.finalizedAt = existing.finalizedAt || now;
-    base.finalizedBy = existing.finalizedBy || state.currentUser?.id || "";
-    base.amendedAt = now;
-    base.amendedBy = state.currentUser?.id || "";
-    base.amendmentReason = String(payload.amendmentReason || "").trim();
-    base.finalizedSnapshot = previousSnapshot || soapRecordSnapshot(existing);
-    base.amendments = [
-      ...(Array.isArray(existing.amendments) ? existing.amendments : []),
-      {
-        id: cryptoId(),
-        reason: base.amendmentReason,
-        amendedAt: now,
-        amendedBy: base.amendedBy,
-        before: base.finalizedSnapshot,
-        after: soapRecordSnapshot(base)
-      }
-    ];
-  }
+  if (status === "amended") base.amendmentReason = payload.amendmentReason.trim();
   return base;
 }
 
 async function saveNoteHistoryRecord(entry, record, message) {
+  const editKey = entry.key && soapEditKey(entry);
+  if (editKey) record.expectedUpdatedAt = soapEdits.get(editKey)?.updatedAt ?? entry.record.updatedAt;
   const serviceCode = entry?.type === "97151" ? "97151" : "97155";
   const note97151History = serviceCode === "97151"
     ? upsertNoteHistoryEntry("97151", record)
@@ -15478,6 +15537,12 @@ async function saveNoteHistoryRecord(entry, record, message) {
     note97155History,
     note97151History
   );
+  if (editKey) {
+    soapEdits.delete(editKey);
+    if (editKey !== soapEditKey(selectedSoapEntry())) return;
+    if (serviceCode === "97155") render97155Note();
+    else render97151Note();
+  }
   if (serviceCode === "97155" && ["finalized","amended"].includes(soapEntryStatus({type:serviceCode,record}))
       && state.active97155SessionId === (record.sessionId || record.id)) state.active97155SessionId = "";
   state.selectedSoapEntryKey = soapNoteEntryKey(serviceCode, record.id);
@@ -15510,6 +15575,16 @@ function renderNote() {
     downloadSoapHtmlButton.disabled = true;
     return;
   }
+  if (currentView() === "soap") {
+    window.history.replaceState({ ...window.history.state, soap: {client: state.activeClientId, key: entry.key} }, "");
+  }
+  const key = soapEditKey(entry);
+  if (noteStatus.dataset.entry !== key) {
+    noteStatus.dataset.entry = key;
+    noteStatus.textContent = "";
+  }
+  const edit = soapEdits.get(key);
+  if (edit?.amendment) state.soapAmendmentModeKey = entry.key;
   const status = soapEntryStatus(entry);
   const inAmendmentMode = state.soapAmendmentModeKey === entry.key;
   const locked = (status === "finalized" || status === "amended") && !inAmendmentMode;
@@ -15520,18 +15595,23 @@ function renderNote() {
   } else {
     selectedSoapNoteTitle.textContent = `${sessionCodeLabel(session)} ${soapEntryActivityLabel(entry)}`;
   }
-  setSoapSectionFields(soapEntryNote(entry));
-  setSoapMetadataFields(entry);
-  setSoapControlsDisabled(locked, !inAmendmentMode);
+  if (edit) {
+    soapFields.forEach((field, i) => { field.value = edit.values[i]; });
+    if (!noteStatus.textContent) noteStatus.textContent = "Unsaved changes.";
+  } else {
+    setSoapSectionFields(soapEntryNote(entry));
+    setSoapMetadataFields(entry);
+  }
+  setSoapControlsDisabled(locked || soapSaving, soapSaving || !inAmendmentMode);
   if (soapStatusLabel) {
     soapStatusLabel.textContent = soapStatusLabelText(status);
     soapStatusLabel.className = `health-badge ${soapStatusClass(status)}`;
   }
   if (soapNoteMeta) soapNoteMeta.textContent = soapMetadataSummary(entry);
-  if (saveSoapDraftButton) saveSoapDraftButton.disabled = locked || status !== "draft";
-  finalizeButton.disabled = locked || status !== "draft";
+  if (saveSoapDraftButton) saveSoapDraftButton.disabled = soapSaving || locked || status !== "draft";
+  finalizeButton.disabled = soapSaving || locked || status !== "draft";
   if (amendSoapNoteButton) {
-    amendSoapNoteButton.disabled = status === "draft";
+    amendSoapNoteButton.disabled = soapSaving || status === "draft";
     amendSoapNoteButton.textContent = inAmendmentMode ? "Save amendment" : "Amend note";
   }
   printSoapNoteButton.disabled = false;
@@ -15549,7 +15629,6 @@ function renderNote() {
 function handlePrintSoapNote() {
   const entry = selectedSoapEntry();
   if (!entry) return;
-  if (soapEditor) soapEditor.value = composeSoapNoteFromSectionFields();
   const session = entry.type === "session" ? entry.session : null;
   const noteWindow = window.open("", "_blank");
   if (!noteWindow) {
@@ -15584,7 +15663,6 @@ function handlePrintSoapNote() {
 function handleDownloadSoapNote(format) {
   const entry = selectedSoapEntry();
   if (!entry) return;
-  if (soapEditor) soapEditor.value = composeSoapNoteFromSectionFields();
   const base = soapNoteFileBase(entry);
   if (format === "html") {
     downloadFile(`${base}.html`, soapNoteHtml(entry), "text/html");
@@ -15606,7 +15684,6 @@ function soapNoteFileBase(entry) {
 
 function soapNoteHtml(entry) {
   const session = entry?.type === "session" ? entry.session : null;
-  if (soapEditor) soapEditor.value = composeSoapNoteFromSectionFields();
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -15629,6 +15706,7 @@ function soapNoteHtml(entry) {
 
 async function handleSaveSoapDraft() {
   const entry = selectedSoapEntry();
+  const editKey = soapEditKey(entry);
   if (!entry || soapEntryStatus(entry) !== "draft") return;
   noteStatus.textContent = "";
   const payload = readSoapEditorPayload("save-draft");
@@ -15641,6 +15719,7 @@ async function handleSaveSoapDraft() {
   try {
     if (entry.type === "session") {
       await updateNote(entry.session.id, payload);
+      soapEdits.delete(editKey);
       await refreshDataAndCurrentViewSessions();
       renderHistory();
       renderNote();
@@ -15656,6 +15735,7 @@ async function handleSaveSoapDraft() {
 
 async function handleFinalize() {
   const entry = selectedSoapEntry();
+  const editKey = soapEditKey(entry);
   if (!entry || soapEntryStatus(entry) !== "draft") return;
   noteStatus.textContent = "";
   const payload = readSoapEditorPayload("finalize");
@@ -15670,6 +15750,7 @@ async function handleFinalize() {
   try {
     if (entry.type === "session") {
       await updateNote(entry.session.id, payload);
+      soapEdits.delete(editKey);
       await refreshDataAndCurrentViewSessions();
       renderHistory();
       renderNote();
@@ -15685,6 +15766,7 @@ async function handleFinalize() {
 
 async function handleAmendSoapNote() {
   const entry = selectedSoapEntry();
+  const editKey = soapEditKey(entry);
   if (!entry) return;
   const status = soapEntryStatus(entry);
   if (status === "draft") return;
@@ -15707,6 +15789,7 @@ async function handleAmendSoapNote() {
     if (entry.type === "session") {
       await updateNote(entry.session.id, payload);
       state.soapAmendmentModeKey = "";
+      soapEdits.delete(editKey);
       await refreshDataAndCurrentViewSessions();
       renderHistory();
       renderNote();
@@ -16093,7 +16176,7 @@ function soapHistoryEntries() {
   }));
   const note97155History = noteHistoryEntriesFor("97155");
   const note97151History = noteHistoryEntriesFor("97151");
-  if (String(currentClient()?.note97155 || "").trim() && !note97155History.some((entry) => String(entry.note || "").trim() === String(currentClient()?.note97155 || "").trim())) {
+  if (String(currentClient()?.note97155 || "").trim() && !note97155History.length) {
     note97155History.push({
       id: "legacy-97155",
       serviceCode: "97155",
@@ -16109,7 +16192,7 @@ function soapHistoryEntries() {
       updatedAt: currentClient()?.planUpdatedAt || currentClient()?.updatedAt || currentClient()?.createdAt || ""
     });
   }
-  if (String(currentClient()?.note97151 || "").trim() && !note97151History.some((entry) => String(entry.note || "").trim() === String(currentClient()?.note97151 || "").trim())) {
+  if (String(currentClient()?.note97151 || "").trim() && !note97151History.length) {
     note97151History.push({
       id: "legacy-97151",
       serviceCode: "97151",
