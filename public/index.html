@@ -531,40 +531,38 @@
                 <input type="date" name="authorizationEnd">
               </label>
             </div>
+            <p class="muted">Enter the payer’s allowances as documented. Verification uses units for the balance at 4 units per hour. It preserves the hours entered.</p>
             <div class="auth-service-grid">
-              <label>
-                97153 hours approved
-                <input type="number" name="auth97153Hours" min="0" step="0.25">
-              </label>
-              <label>
-                97153 units approved
-                <input type="number" name="auth97153Units" min="0" step="1">
-              </label>
-              <label>
-                97155 hours approved
-                <input type="number" name="auth97155Hours" min="0" step="0.25">
-              </label>
-              <label>
-                97155 units approved
-                <input type="number" name="auth97155Units" min="0" step="1">
-              </label>
-              <label>
-                97156 hours approved
-                <input type="number" name="auth97156Hours" min="0" step="0.25">
-              </label>
-              <label>
-                97156 units approved
-                <input type="number" name="auth97156Units" min="0" step="1">
-              </label>
-              <label>
-                97151 hours approved
-                <input type="number" name="auth97151Hours" min="0" step="0.25">
-              </label>
-              <label>
-                97151 units approved
-                <input type="number" name="auth97151Units" min="0" step="1">
-              </label>
+              <fieldset>
+                <legend>CPT 97153</legend>
+                <label>Approved hours<input type="number" name="auth97153Hours" min="0" step="0.25"></label>
+                <label>Approved units<input type="number" name="auth97153Units" min="0" step="1"></label>
+                <label class="auth-verify"><input type="checkbox" name="auth97153UnitsVerified"> I verified 97153 units against the payer authorization</label>
+                <span id="auth97153Review" aria-live="polite"></span>
+              </fieldset>
+              <fieldset>
+                <legend>CPT 97155</legend>
+                <label>Approved hours<input type="number" name="auth97155Hours" min="0" step="0.25"></label>
+                <label>Approved units<input type="number" name="auth97155Units" min="0" step="1"></label>
+                <label class="auth-verify"><input type="checkbox" name="auth97155UnitsVerified"> I verified 97155 units against the payer authorization</label>
+                <span id="auth97155Review" aria-live="polite"></span>
+              </fieldset>
+              <fieldset>
+                <legend>CPT 97156</legend>
+                <label>Approved hours<input type="number" name="auth97156Hours" min="0" step="0.25"></label>
+                <label>Approved units<input type="number" name="auth97156Units" min="0" step="1"></label>
+                <label class="auth-verify"><input type="checkbox" name="auth97156UnitsVerified"> I verified 97156 units against the payer authorization</label>
+                <span id="auth97156Review" aria-live="polite"></span>
+              </fieldset>
+              <fieldset>
+                <legend>CPT 97151</legend>
+                <label>Approved hours<input type="number" name="auth97151Hours" min="0" step="0.25"></label>
+                <label>Approved units<input type="number" name="auth97151Units" min="0" step="1"></label>
+                <label class="auth-verify"><input type="checkbox" name="auth97151UnitsVerified"> I verified 97151 units against the payer authorization</label>
+                <span id="auth97151Review" aria-live="polite"></span>
+              </fieldset>
             </div>
+            <h4>Saved authorization and service usage</h4>
             <div id="authorization-usage" class="summary-strip"></div>
             <p id="authorization-usage-note" class="muted"></p>
             <label>

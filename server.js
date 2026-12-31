@@ -1,3 +1,4 @@
+import { authorizationAllowance, authorizationCodes } from "./public/authorization-utilization.js";
 import { annotationActivity, objectiveActivity, recordGraphActivity } from "./lib/behavior-soap-activity.mjs";
 import { sanitizeBehaviors } from "./lib/behavior-objectives.mjs";
 import { skillObservationValue } from "./public/skill-graph-measurements.js";
@@ -2673,7 +2674,13 @@ export function createAppServer() {
         sendJson(res, 400, { errors: ["Client name is required."] });
         return;
       }
-      const client = createClientRecord(payload, db.clients || [], actor);
+      let client;
+      try {
+        client = createClientRecord(payload, db.clients || [], actor);
+      } catch (error) {
+        if (error.status !== 400) throw error;
+        return sendJson(res, 400, { errors: [error.message] });
+      }
       db.clients.push(client);
       logAudit(db, req, actor, "client-created", {
         clientId: client.id,
@@ -6556,33 +6563,21 @@ function updateClientRecord(client, payload, actor = null) {
   client.defaultSetting = text(payload.defaultSetting) || "Clinic";
   client.status = payload.status === "archived" ? "archived" : "active";
   client.profile = {
-    ...sanitizeClientProfile(payload),
+    ...sanitizeClientProfile(payload, client.profile?.authorization),
     documents: client.profile?.documents || [],
     ...(existingServiceLocations.length ? { serviceLocations: existingServiceLocations } : {})
   };
   client.updatedAt = new Date().toISOString();
 }
 
-function sanitizeClientProfile(payload) {
+function sanitizeClientProfile(payload, previousAuthorization) {
   return {
     caregivers: text(payload.caregivers),
     school: text(payload.school),
     diagnosis: text(payload.diagnosis) || "Autism Spectrum Disorder",
     communication: text(payload.communication),
     notes: text(payload.profileNotes || payload.notes),
-    authorization: {
-      number: text(payload.authorizationNumber),
-      funder: text(payload.funder),
-      startDate: text(payload.authorizationStart),
-      endDate: text(payload.authorizationEnd),
-      notes: text(payload.authorizationNotes),
-      services: {
-        "97153": authorizationService(payload.auth97153Hours, payload.auth97153Units),
-        "97155": authorizationService(payload.auth97155Hours, payload.auth97155Units),
-        "97156": authorizationService(payload.auth97156Hours, payload.auth97156Units),
-        "97151": authorizationService(payload.auth97151Hours, payload.auth97151Units)
-      }
-    },
+    authorization: profileAuthorization(payload, previousAuthorization),
     assessment: {
       type: text(payload.assessmentType),
       date: text(payload.assessmentDate),
@@ -6902,11 +6897,49 @@ function sanitizeWorkflowBoard(board) {
   }));
 }
 
-function authorizationService(hours, units) {
-  return {
-    hours: text(hours),
-    units: text(units)
+function profileAuthorization(payload, previous) {
+  previous ??= {
+    number: "", funder: "", startDate: "", endDate: "", notes: "",
+    services: Object.fromEntries(authorizationCodes.map(code => [code, { hours: "", units: "" }]))
   };
+  const authorization = { ...previous, services: { ...previous.services } };
+  let changedPeriod = false;
+  for (const [key, field] of Object.entries({ number: "authorizationNumber", funder: "funder",
+    startDate: "authorizationStart", endDate: "authorizationEnd", notes: "authorizationNotes" })) {
+    if (!Object.hasOwn(payload, field)) continue;
+    const value = text(payload[field]);
+    if (value === (previous[key] ?? "")) continue;
+    authorization[key] = value;
+    if (key !== "notes") changedPeriod = true;
+  }
+  for (const code of authorizationCodes) {
+    const prefix = "auth" + code;
+    const prior = previous.services?.[code] || {};
+    const service = { ...prior };
+    let changed = changedPeriod;
+    for (const key of ["hours", "units"]) {
+      const field = prefix + (key === "hours" ? "Hours" : "Units");
+      if (!Object.hasOwn(payload, field)) continue;
+      const value = String(payload[field] ?? "").trim();
+      if (value === String(prior[key] ?? "").trim()) continue;
+      if (value && (!["string", "number"].includes(typeof payload[field]) || authorizationAllowance({ [key]: value }).invalid)) {
+        throw Object.assign(new Error(`Check ${code} approved ${key}. Use nonnegative quarter hours or whole units.`), { status: 400 });
+      }
+      service[key] = value;
+      changed = true;
+    }
+    const verify = payload[prefix + "UnitsVerified"];
+    if (verify === true) {
+      if (!Object.hasOwn(payload, prefix + "Units") || authorizationAllowance(service).enteredUnits === null) {
+        throw Object.assign(new Error(`Enter ${code} payer units before verifying.`), { status: 400 });
+      }
+      service.unitsVerified = true;
+    } else if (changed || verify === false) {
+      delete service.unitsVerified;
+    }
+    if (Object.keys(service).length) authorization.services[code] = service;
+  }
+  return authorization;
 }
 
 function sanitizeNumber(value, fallback, min, max) {

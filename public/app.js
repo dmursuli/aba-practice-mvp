@@ -4,7 +4,7 @@ import { openObjectiveEditor } from "./behavior-objective-editor.js";
 import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
 import { buildParentTrainingChartModels, firstParentObservations } from "./parent-training-graphs.js";
-import { authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
+import { authorizationAllowance, authorizationCodes, authorizationUtilization, sessionDurationMinutes, billingUnits } from "./authorization-utilization.js";
 import { sanitizeClinicalSnapshot, snapshotPhaseConfig, reportSnapshotDisclosure } from "./report-snapshot.js";
 import { recordGraphPhaseDecision, recordProgramClinicalAction, discardSessionDraft, assignClientProvider, cancelAppointment, completeSessionDraft, createAppointment, createProviderAvailability, createProviderZones, createRecurringSeries, createAuditEvent, createClient, createClientServiceLocation, createRbtFidelityObservation, createSession, createSessionDraft, createUser, deactivateClientServiceLocation, deactivateProviderAvailability, deactivateProviderZones, deleteClient, deleteClientDocument, deleteSession, deleteSessionBehaviorData, deleteSessionParentGoalData, deleteSessionTargetData, findSchedulingProviderMatches, getAppointment, getAppointmentOptions, getAppointments, getAuditLog, getClientAssignments, getClientSessions, getClientTargetReviews, getCurrentUser, getData, getHistoricalImportBatches, getHistoricalImportDuplicateMetadata, getPracticeBackup, getProviderAvailability, getProviderAvailabilityProfiles, getProviderZoneProfiles, getProviderZones, getRbtFidelityHistory, getRecoverableDrafts, getSchedulingCapacity, getSessionDraft, getUsers, getVisibleSessions, importHistoricalData, listSessionDrafts, login, logout, preserveDrafts, removeClientProvider, resendSignInCode, restorePracticeBackup, rollbackHistoricalImport, setPrimaryClientServiceLocation, setupVerificationEmail, touchSession, updateAppointment, updateProviderAvailability, updateProviderZones, updateRecurringEntireSeriesFuture, updateRecurringThisAndFuture, updateClientGraphPhaseLines, updateClientPlan, updateClientProfile, updateClientServiceLocation, updateClientWorkflow, updateNote, updateSessionDraft, updateUser, uploadClientDocument, verifySignInCode } from "./api.js";
 import { behaviorPhaseAt, behaviorPhaseRecords, clinicalPhaseOf, programPhaseAt, graphObservationProvider, buildGraphAnalysis, buildLegendItems, drawLineChart, formatGraphDate, filterSeriesPointsByDateRange, redrawLineChartTrend } from "./charts.js";
@@ -1300,6 +1300,18 @@ function bindEvents() {
   discardSessionDraftButton?.addEventListener("click", discardDurableSessionDraft);
   checkSessionDraftButton?.addEventListener("click", refreshDurableSessionDraftOffer);
   clientProfileForm.addEventListener("submit", handleClientProfileSubmit);
+  clientProfileForm.addEventListener("input", event => {
+    const field = event.target.name;
+    const periodChanged = ["authorizationNumber","funder","authorizationStart","authorizationEnd"].includes(field);
+    for (const code of authorizationCodes) {
+      const prefix = "auth" + code;
+      if (!periodChanged && !field?.startsWith(prefix)) continue;
+      const checkbox = clientProfileForm.elements[prefix + "UnitsVerified"];
+      if (field !== checkbox.name) checkbox.checked = false;
+      checkbox.dataset.reviewed = String(field === checkbox.name && checkbox.checked);
+      reviewAuthorizationEntry(code);
+    }
+  });
   addServiceLocationButton?.addEventListener("click", () => openServiceLocationEditor());
   cancelServiceLocationButton?.addEventListener("click", closeServiceLocationEditor);
   saveServiceLocationButton?.addEventListener("click", handleSaveServiceLocation);
@@ -3229,6 +3241,35 @@ function readFileAsText(file) {
   });
 }
 
+function reviewAuthorizationEntry(code) {
+  const fields = clientProfileForm.elements;
+  const prefix = "auth" + code;
+  const checkbox = fields[prefix + "UnitsVerified"];
+  const entry = authorizationAllowance({ hours: fields[prefix + "Hours"].value, units: fields[prefix + "Units"].value });
+  checkbox.disabled = entry.enteredUnits === null || !canEditClinical();
+  const review = document.getElementById(prefix + "Review");
+  review.classList.toggle("auth-warning", entry.mismatch || entry.invalid);
+  review.textContent = entry.invalid ? "Check the entered amounts."
+    : entry.enteredUnits !== null ? (entry.mismatch ? "Mismatch. " : "") +
+      `${entry.enteredUnits} units equal ${formatUsageNumber(entry.equivalentHours)} hours.`
+    : entry.approvedUnits !== null ? `Equivalent to ${entry.approvedUnits} units (calculated).` : "";
+}
+
+function readAuthorizationEntries() {
+  const changes = {};
+  for (const code of authorizationCodes) {
+    const prefix = "auth" + code;
+    for (const suffix of ["Hours","Units","UnitsVerified"]) {
+      const field = clientProfileForm.elements[prefix + suffix];
+      const value = field.type === "checkbox" ? field.checked : field.value;
+      if (String(value) === field.dataset.savedValue && field.dataset.reviewed !== "true") continue;
+      changes[field.name] = value;
+      if (value === true) changes[prefix + "Units"] = clientProfileForm.elements[prefix + "Units"].value;
+    }
+  }
+  return changes;
+}
+
 function readClientProfileForm() {
   const values = new FormData(clientProfileForm);
   return {
@@ -3250,14 +3291,7 @@ function readClientProfileForm() {
     authorizationStart: values.get("authorizationStart"),
     authorizationEnd: values.get("authorizationEnd"),
     authorizationNotes: values.get("authorizationNotes"),
-    auth97153Hours: values.get("auth97153Hours"),
-    auth97153Units: values.get("auth97153Units"),
-    auth97155Hours: values.get("auth97155Hours"),
-    auth97155Units: values.get("auth97155Units"),
-    auth97156Hours: values.get("auth97156Hours"),
-    auth97156Units: values.get("auth97156Units"),
-    auth97151Hours: values.get("auth97151Hours"),
-    auth97151Units: values.get("auth97151Units"),
+    ...readAuthorizationEntries(),
     assessmentType: values.get("assessmentType"),
     assessmentDate: values.get("assessmentDate"),
     assessmentConductedBy: values.get("assessmentConductedBy"),
@@ -3697,14 +3731,20 @@ function syncClientProfileForm() {
   clientProfileForm.elements.authorizationStart.value = client.profile?.authorization?.startDate || "";
   clientProfileForm.elements.authorizationEnd.value = client.profile?.authorization?.endDate || "";
   clientProfileForm.elements.authorizationNotes.value = client.profile?.authorization?.notes || "";
-  clientProfileForm.elements.auth97153Hours.value = client.profile?.authorization?.services?.["97153"]?.hours || "";
-  clientProfileForm.elements.auth97153Units.value = client.profile?.authorization?.services?.["97153"]?.units || "";
-  clientProfileForm.elements.auth97155Hours.value = client.profile?.authorization?.services?.["97155"]?.hours || "";
-  clientProfileForm.elements.auth97155Units.value = client.profile?.authorization?.services?.["97155"]?.units || "";
-  clientProfileForm.elements.auth97156Hours.value = client.profile?.authorization?.services?.["97156"]?.hours || "";
-  clientProfileForm.elements.auth97156Units.value = client.profile?.authorization?.services?.["97156"]?.units || "";
-  clientProfileForm.elements.auth97151Hours.value = client.profile?.authorization?.services?.["97151"]?.hours || "";
-  clientProfileForm.elements.auth97151Units.value = client.profile?.authorization?.services?.["97151"]?.units || "";
+  for (const code of authorizationCodes) {
+    const service = client.profile?.authorization?.services?.[code] || {};
+    const prefix = "auth" + code;
+    for (const [suffix, value] of [["Hours", service.hours], ["Units", service.units]]) {
+      const input = clientProfileForm.elements[prefix + suffix];
+      input.value = value ?? "";
+      input.dataset.savedValue = input.value;
+    }
+    const checkbox = clientProfileForm.elements[prefix + "UnitsVerified"];
+    checkbox.checked = service.unitsVerified === true;
+    checkbox.dataset.savedValue = String(checkbox.checked);
+    delete checkbox.dataset.reviewed;
+    reviewAuthorizationEntry(code);
+  }
   clientProfileForm.elements.assessmentType.value = client.profile?.assessment?.type || "";
   clientProfileForm.elements.assessmentDate.value = client.profile?.assessment?.date || "";
   clientProfileForm.elements.assessmentConductedBy.value = client.profile?.assessment?.conductedBy || "";
@@ -8713,22 +8753,42 @@ function renderAuthorizationUsage() {
     authorizationUsageNote.textContent = "";
     return;
   }
+  if (!hasFullClientSessions(client.id) || state.sessionsLoading || state.sessionsLoadedHasMore) {
+    authorizationUsage.innerHTML = "";
+    authorizationUsageNote.textContent = state.sessionsLoadError || "Loading complete service history…";
+    return;
+  }
   const usage = authorizationUsageByCode(client);
-  authorizationUsage.innerHTML = usage.map((row) => {
-    const remainingClass = row.percentUsed >= 80 ? "medium" : "low";
-    return `
-      <div>
-        <strong>${row.code}</strong>
-        <span>Hours</span>
-        <span>${formatUsageNumber(row.usedHours)} / ${formatUsageNumber(row.approvedHours)} used</span>
-        <span class="health-badge ${remainingClass}">${formatUsageNumber(row.remainingHours)} left</span>
-        <span>Units</span>
-        <span>${row.usedUnits} / ${row.approvedUnits} used</span>
-        <span class="health-badge ${remainingClass}">${row.remainingUnits} left</span>
-      </div>
-    `;
+  authorizationUsage.innerHTML = usage.map(row => {
+    const hours = value => formatUsageNumber(value) + " hours";
+    const units = value => formatUsageNumber(value) + " units";
+    const allowance = row.enteredUnits !== null
+      ? units(row.enteredUnits) + " · " + hours(row.equivalentHours) + " equivalent"
+      : row.basis === "hours" ? hours(row.enteredHours) + " · " + units(row.approvedUnits) + " equivalent"
+      : row.enteredHours !== null ? hours(row.enteredHours) : "Not recorded";
+    const source = row.verified ? "Verified payer units" : row.basis === "matched" ? "Matching entries"
+      : row.basis === "hours" ? "Entered hours" : "Entered allowance";
+    const warning = row.invalid ? "Invalid allowance. Review the payer record."
+      : row.mismatch ? "Mismatch. Entered " + hours(row.enteredHours) + " differs from the unit equivalent. "
+        + (row.verified ? "Balance uses verified units." : "Verify units or correct the entries.")
+      : !row.verified && row.enteredHours === null && row.enteredUnits > 0 ? "Verify payer units to calculate a balance." : "";
+    const over = row.remainingUnits < 0;
+    const balance = row.remainingUnits === null ? "Balance unavailable"
+      : row.basis === "hours"
+        ? hours(Math.abs(row.remainingHours)) + (over ? " over authorized hours" : " remaining") + " · " + units(Math.abs(row.remainingUnits)) + " equivalent"
+        : units(Math.abs(row.remainingUnits)) + (over ? " over authorization" : " remaining") + " · " + hours(Math.abs(row.remainingHours)) + " equivalent";
+    const percent = row.percentUsed === null ? "Unavailable" : row.percentUsed + "% of " + (row.basis === "hours" ? "hours" : "units");
+    return `<div>
+      <strong>${row.code}</strong>
+      <span>Approved · ${source}</span>
+      <b>${allowance}</b>
+      ${warning ? `<span class="auth-warning">${warning}</span>` : ""}
+      <span>Used · ${row.periodValid ? units(row.usedUnits) + " · " + hours(row.usedHours) + " recorded" : "Check authorization dates"}</span>
+      <span class="${over ? "auth-warning" : row.percentUsed === null ? "" : row.percentUsed >= 80 ? "health-badge medium" : "health-badge low"}">${balance}</span>
+      <span>Utilization · ${percent}</span>
+    </div>`;
   }).join("");
-  authorizationUsageNote.textContent = "Utilization updates automatically from saved clinical services within the current authorization period.";
+  authorizationUsageNote.textContent = "Utilization updates automatically from saved clinical services within the current authorization period. Recorded hours use actual duration. Units round per encounter. Equivalent hours use 4 units per hour.";
 }
 
 function authorizationUsageByCode(client) {
@@ -15583,19 +15643,7 @@ function currentClientProfilePayload(client = currentClient()) {
     masteryConsecutiveSessions: client?.profile?.masteryCriteria?.consecutiveSessions || 2,
     stagnantConsecutiveSessions: client?.profile?.masteryCriteria?.stagnantConsecutiveSessions || 3,
     stagnantMinimumGain: client?.profile?.masteryCriteria?.stagnantMinimumGain || 5,
-    authorizationNumber: client?.profile?.authorization?.number || "",
-    funder: client?.profile?.authorization?.funder || "",
-    authorizationStart: client?.profile?.authorization?.startDate || "",
-    authorizationEnd: client?.profile?.authorization?.endDate || "",
-    authorizationNotes: client?.profile?.authorization?.notes || "",
-    auth97153Hours: client?.profile?.authorization?.services?.["97153"]?.hours || "",
-    auth97153Units: client?.profile?.authorization?.services?.["97153"]?.units || "",
-    auth97155Hours: client?.profile?.authorization?.services?.["97155"]?.hours || "",
-    auth97155Units: client?.profile?.authorization?.services?.["97155"]?.units || "",
-    auth97156Hours: client?.profile?.authorization?.services?.["97156"]?.hours || "",
-    auth97156Units: client?.profile?.authorization?.services?.["97156"]?.units || "",
-    auth97151Hours: client?.profile?.authorization?.services?.["97151"]?.hours || "",
-    auth97151Units: client?.profile?.authorization?.services?.["97151"]?.units || "",
+    // Intake and parent-training saves leave the server's authorization untouched.
     assessmentType: client?.profile?.assessment?.type || "",
     assessmentDate: client?.profile?.assessment?.date || "",
     assessmentConductedBy: client?.profile?.assessment?.conductedBy || "",

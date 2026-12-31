@@ -14,13 +14,38 @@ export function billingUnits(minutes) {
 }
 
 
-const codes = ['97153','97155','97156','97151'];
+export const authorizationCodes = ['97153','97155','97156','97151'];
 const round = value => Math.round(value*100)/100;
 const dateOnly = value => String(value || '').slice(0,10);
 const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value)
   && Number.isFinite(Date.parse(`${value}T00:00:00Z`))
   && new Date(`${value}T00:00:00Z`).toISOString().slice(0,10) === value;
 const validTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '');
+
+function allowanceNumber(value, multiplier) {
+  if (value == null || String(value).trim() === "") return null;
+  if (!["string","number"].includes(typeof value)) return null;
+  if (typeof value === "string" && !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())) return null;
+  const number = Number(value);
+  return number >= 0 && Number.isSafeInteger(number * multiplier) ? number : null;
+}
+
+// Keep payer entries separate from all display conversions.
+export function authorizationAllowance(service = {}) {
+  const enteredHours = allowanceNumber(service.hours, 4);
+  const enteredUnits = allowanceNumber(service.units, 1);
+  const invalid = (enteredHours === null && Boolean(String(service.hours ?? "").trim()))
+    || (enteredUnits === null && Boolean(String(service.units ?? "").trim()));
+  const verified = service.unitsVerified === true && enteredUnits !== null;
+  const mismatch = enteredHours !== null && enteredUnits !== null && enteredHours * 4 !== enteredUnits;
+  const equivalentHours = enteredUnits === null ? null : enteredUnits / 4;
+  const approvedHours = verified ? equivalentHours : enteredHours;
+  const approvedUnits = enteredUnits ?? (enteredHours === null || invalid ? null : enteredHours * 4);
+  let basis = null;
+  if (verified && enteredUnits > 0) basis = "units";
+  else if (!invalid && !mismatch && enteredHours > 0) basis = enteredUnits === null ? "hours" : "matched";
+  return { enteredHours, enteredUnits, approvedHours, approvedUnits, equivalentHours, verified, invalid, mismatch, basis };
+}
 
 // Consume existing encounter records only. No ledger, cached usage, or writes.
 export function authorizationUtilization(client, sessions = [], period = client.profile?.authorization || {}) {
@@ -34,7 +59,7 @@ export function authorizationUtilization(client, sessions = [], period = client.
     const record=source.record;
     // serviceType is the persisted code for direct/parent sessions. No note-text inference.
     const code=String(record.serviceCode || (record.serviceType==='parent-training' ? '97156' : record.serviceType || (source.history ? '' : '97153')));
-    if (!codes.includes(code)) continue;
+    if (!authorizationCodes.includes(code)) continue;
     const date=dateOnly(record.date);
     const id=record.sessionId || record.id;
     const identity=id ? `${code}:id:${id}` : `${code}:time:${date}:${record.startTime}:${record.endTime}:${record.therapist || record.providerSignature || ''}:${record.setting || ''}`;
@@ -62,14 +87,21 @@ export function authorizationUtilization(client, sessions = [], period = client.
     if (!Number.isFinite(minutes) || minutes<=0) continue;
     rows.push({code,minutes,units:billingUnits(minutes)});
   }
-  return codes.map(code=>{
-    const approved=period.services?.[code] || {};
-    const approvedHours=Number(approved.hours || 0),approvedUnits=Number(approved.units || 0);
+  const periodValid = validDate(period.startDate) && validDate(period.endDate) && period.startDate <= period.endDate;
+  return authorizationCodes.map(code=>{
+    const allowance = authorizationAllowance(period.services?.[code] || {});
     const usedMinutes=rows.filter(row=>row.code===code).reduce((sum,row)=>sum+row.minutes,0);
     const usedUnits=rows.filter(row=>row.code===code).reduce((sum,row)=>sum+row.units,0);
     const usedHours=round(usedMinutes/60);
-    return {code,usedMinutes,usedHours,usedUnits,approvedHours,approvedUnits,
-      remainingHours:round(Math.max(approvedHours-usedHours,0)),remainingUnits:Math.max(approvedUnits-usedUnits,0),
-      percentUsed:approvedUnits>0 ? Math.round(usedUnits/approvedUnits*100) : approvedHours>0 ? Math.round(usedHours/approvedHours*100) : 0};
+    const { basis, approvedUnits, approvedHours } = allowance;
+    const available = periodValid && basis !== null;
+    const hoursOnly = basis === "hours";
+    const remainingUnits = !available ? null : hoursOnly
+      ? round((approvedHours * 60 - usedMinutes) / 15) : approvedUnits - usedUnits;
+    const remainingHours = !available ? null : hoursOnly
+      ? round((approvedHours * 60 - usedMinutes) / 60) : remainingUnits / 4;
+    const percentUsed = !available ? null : round(100 * (hoursOnly
+      ? usedMinutes / (approvedHours * 60) : usedUnits / approvedUnits));
+    return {code,usedMinutes,usedHours,usedUnits,...allowance,periodValid,remainingHours,remainingUnits,percentUsed};
   });
 }

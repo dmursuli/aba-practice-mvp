@@ -868,6 +868,16 @@ button:focus-visible {
   background: #ffffff;
 }
 
+#authorization-usage { grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); }
+#authorization-usage > div, .auth-service-grid fieldset { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.auth-service-grid fieldset { padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.auth-service-grid .auth-verify { display: flex; gap: 6px; align-items: start; }
+.auth-verify input { width: auto; flex: none; }
+.auth-service-grid span { font-size: 0.85rem; }
+.auth-service-grid .auth-warning, #authorization-usage .auth-warning {
+  color: #852337; background: #fff0f1; border-left: 4px solid #a62640; padding: 8px; font-weight: 700;
+}
+
 .auth-service-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(130px, 1fr));
