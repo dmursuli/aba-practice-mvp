@@ -50,7 +50,7 @@ test('unit rounding reuses existing per-encounter convention including partial h
  assert.equal(usage.usedMinutes,44);assert.equal(usage.usedUnits,2);assert.equal(usage.usedHours,0.73);assert.equal(usage.remainingHours,9.5,'38 units remain after per-visit rounding');
  const hoursOnly=client();
  hoursOnly.profile.authorization.services['97153']={hours:'10'};
- assert.equal(row(hoursOnly,[encounter('97153',{endTime:'09:22'}),encounter('97153',{id:'other',endTime:'09:22'})]).remainingHours,9.27);
+ assert.equal(row(hoursOnly,[encounter('97153',{endTime:'09:22'}),encounter('97153',{id:'other',endTime:'09:22'})]).remainingHours,null);
 });
 test('missing, malformed, reversed and zero timing cannot fabricate utilization',()=>{
  for(const times of [{startTime:''},{endTime:''},{startTime:'25:00'},{startTime:'9:x'},{endTime:'08:00'},{endTime:'09:00'}]) assert.equal(row(client(),[encounter('97153',times)]).usedUnits,0);
@@ -125,7 +125,7 @@ for (const code of ['97151', '97153', '97155', '97156']) {
   assert.equal(cards.length, 4);
   const card = cards.find(([, html]) => html.includes(`<strong>${code}</strong>`))[1];
   const lines = [...card.matchAll(/<(?:strong|span)\b[^>]*>([^<]*)<\/(?:strong|span)>/g)].map(match => match[1]);
-  assert.deepEqual(lines, [code,'Approved · Matching entries','Used · 5 units · 1.25 hours recorded',
+  assert.deepEqual(lines, [code,'Approved','Used · 5 units · 1.25 hours recorded',
     '322 units remaining · 80.50 hours equivalent','Utilization · 1.53% of units']);
   assert.match(card,/327 units · 81.75 hours equivalent/);
   assert.deepEqual({c, sessions, usage}, before);
@@ -134,26 +134,20 @@ for (const code of ['97151', '97153', '97155', '97156']) {
  });
 }
 
-test('unverified conflicts require review and verified units determine the balance without changing payer entries',()=>{
+test('stored units override historical hours regardless of old verification flags without mutations',()=>{
  const c=client(), services=c.profile.authorization.services;
- services['97153']={hours:'390',units:'1586'};
+ services['97153']={hours:'390',units:'1586',unitsVerified:false};
  services['97155']={hours:'81.75',units:'423'};
+ services['97156']={units:96};
  c.note97155History=Array.from({length:11},(_,i)=>encounter('97155',{id:String(i),endTime:'16:00'}));
  const before=structuredClone(c);
  const direct=row(c,[]);
- assert.equal(direct.equivalentHours,396.5);
- assert.equal(direct.mismatch,true);
- assert.equal(direct.percentUsed,null);
- const pending=row(c,[],'97155');
- assert.deepEqual([pending.enteredHours,pending.equivalentHours,pending.usedUnits,pending.usedHours],[81.75,105.75,308,77]);
- assert.deepEqual([pending.mismatch,pending.remainingUnits,pending.remainingHours,pending.percentUsed],[true,null,null,null]);
+ assert.deepEqual([direct.approvedHours,direct.remainingUnits,direct.percentUsed],[396.5,1586,0]);
+ const supervision=row(c,[],'97155');
+ assert.deepEqual([supervision.approvedUnits,supervision.approvedHours,supervision.usedUnits,supervision.usedHours,
+   supervision.remainingUnits,supervision.remainingHours,supervision.percentUsed],[423,105.75,308,77,115,28.75,72.81]);
+ assert.equal(row(c,[],'97156').approvedHours,24);
  assert.deepEqual(c,before);
- services['97155'].unitsVerified=true;
- const verified=row(c,[],'97155');
- assert.deepEqual([verified.approvedUnits,verified.approvedHours,verified.remainingUnits,verified.remainingHours,verified.percentUsed],
-  [423,105.75,115,28.75,72.81]);
- assert.equal(verified.mismatch,true);
- assert.equal(services['97155'].hours,'81.75');
 });
 
 test('97151 balances stay signed through partial utilization, exact exhaustion and overage',()=>{
@@ -166,20 +160,25 @@ test('97151 balances stay signed through partial utilization, exact exhaustion a
    [count*12,count*3,units,hours,percent]);
  }
 });
-test('absent, zero, invalid or unverified units alone cannot create a false overage',()=>{
+test('blank, invalid and hours-only authorizations leave the balance unknown while preserving usage',()=>{
  const c=client(), sessions=[encounter('97153')];
- for(const allowance of [{},{hours:'',units:''},{hours:0,units:0},{units:0,unitsVerified:true},
-   {hours:10,units:0},{units:2},{units:-2},{units:1.5},{hours:'invalid',units:'4'}]){
+ for(const allowance of [{},{hours:'10'},{hours:0,units:''},{units:null},{units:' '},{units:-2},{units:1.5}]){
   c.profile.authorization.services['97153']=allowance;
   const usage=row(c,sessions);
-  assert.deepEqual([usage.usedUnits,usage.remainingUnits,usage.remainingHours,usage.percentUsed],[4,null,null,null]);
+  assert.deepEqual([usage.approvedUnits,usage.approvedHours,usage.usedUnits,usage.remainingUnits,usage.remainingHours,usage.percentUsed],
+    [null,null,4,null,null,null]);
  }
- c.profile.authorization.services['97153']={units:'2',unitsVerified:true};
- const verified=row(c,sessions);
- assert.deepEqual([verified.approvedHours,verified.remainingUnits,verified.remainingHours,verified.percentUsed],[0.5,-2,-0.5,200]);
- c.profile.authorization.services['97153']={hours:'2'};
- const legacy=row(c,sessions);
- assert.deepEqual([legacy.basis,legacy.approvedUnits,legacy.enteredUnits,legacy.percentUsed],['hours',8,null,50]);
+});
+test('zero units are explicit, signed usage is preserved and percentages require a positive denominator',()=>{
+ const c=client(), sessions=[encounter('97153')];
+ for (const units of [0,'0']) {
+  c.profile.authorization.services['97153']={units,hours:'10'};
+  const usage=row(c,sessions);
+  assert.deepEqual([usage.approvedUnits,usage.approvedHours,usage.remainingUnits,usage.remainingHours,usage.percentUsed],[0,0,-4,-1,null]);
+  assert.equal(row(c,[]).remainingUnits,0);
+ }
+ c.profile.authorization.services['97153']={units:'2'};
+ assert.equal(row(c,sessions).percentUsed,200);
  c.profile.authorization.startDate='';
  assert.equal(row(c,sessions).percentUsed,null);
 });

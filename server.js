@@ -6903,41 +6903,28 @@ function profileAuthorization(payload, previous) {
     services: Object.fromEntries(authorizationCodes.map(code => [code, { hours: "", units: "" }]))
   };
   const authorization = { ...previous, services: { ...previous.services } };
-  let changedPeriod = false;
   for (const [key, field] of Object.entries({ number: "authorizationNumber", funder: "funder",
     startDate: "authorizationStart", endDate: "authorizationEnd", notes: "authorizationNotes" })) {
     if (!Object.hasOwn(payload, field)) continue;
     const value = text(payload[field]);
     if (value === (previous[key] ?? "")) continue;
     authorization[key] = value;
-    if (key !== "notes") changedPeriod = true;
   }
   for (const code of authorizationCodes) {
-    const prefix = "auth" + code;
+    const field = "auth" + code + "Units";
+    if (!Object.hasOwn(payload, field)) continue;
     const prior = previous.services?.[code] || {};
-    const service = { ...prior };
-    let changed = changedPeriod;
-    for (const key of ["hours", "units"]) {
-      const field = prefix + (key === "hours" ? "Hours" : "Units");
-      if (!Object.hasOwn(payload, field)) continue;
-      const value = String(payload[field] ?? "").trim();
-      if (value === String(prior[key] ?? "").trim()) continue;
-      if (value && (!["string", "number"].includes(typeof payload[field]) || authorizationAllowance({ [key]: value }).invalid)) {
-        throw Object.assign(new Error(`Check ${code} approved ${key}. Use nonnegative quarter hours or whole units.`), { status: 400 });
-      }
-      service[key] = value;
-      changed = true;
+    const value = payload[field] ?? "";
+    const blank = typeof value === "string" && !value.trim();
+    const { approvedUnits, approvedHours } = authorizationAllowance({ units: value });
+    if (!blank && approvedUnits === null) {
+      throw Object.assign(new Error(`Enter nonnegative whole units for ${code}.`), { status: 400 });
     }
-    const verify = payload[prefix + "UnitsVerified"];
-    if (verify === true) {
-      if (!Object.hasOwn(payload, prefix + "Units") || authorizationAllowance(service).enteredUnits === null) {
-        throw Object.assign(new Error(`Enter ${code} payer units before verifying.`), { status: 400 });
-      }
-      service.unitsVerified = true;
-    } else if (changed || verify === false) {
-      delete service.unitsVerified;
-    }
-    if (Object.keys(service).length) authorization.services[code] = service;
+    // Leave unchanged legacy records intact, including their original entered hours.
+    if (blank ? !String(prior.units ?? "").trim() : approvedUnits === authorizationAllowance(prior).approvedUnits) continue;
+    const service = { ...prior, units: String(approvedUnits ?? ""), hours: String(approvedHours ?? "") };
+    delete service.unitsVerified;
+    authorization.services[code] = service;
   }
   return authorization;
 }

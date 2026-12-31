@@ -1301,16 +1301,8 @@ function bindEvents() {
   checkSessionDraftButton?.addEventListener("click", refreshDurableSessionDraftOffer);
   clientProfileForm.addEventListener("submit", handleClientProfileSubmit);
   clientProfileForm.addEventListener("input", event => {
-    const field = event.target.name;
-    const periodChanged = ["authorizationNumber","funder","authorizationStart","authorizationEnd"].includes(field);
-    for (const code of authorizationCodes) {
-      const prefix = "auth" + code;
-      if (!periodChanged && !field?.startsWith(prefix)) continue;
-      const checkbox = clientProfileForm.elements[prefix + "UnitsVerified"];
-      if (field !== checkbox.name) checkbox.checked = false;
-      checkbox.dataset.reviewed = String(field === checkbox.name && checkbox.checked);
-      reviewAuthorizationEntry(code);
-    }
+    const code = event.target.dataset.authorizationUnits;
+    if (code) displayApprovedHours(code);
   });
   addServiceLocationButton?.addEventListener("click", () => openServiceLocationEditor());
   cancelServiceLocationButton?.addEventListener("click", closeServiceLocationEditor);
@@ -3241,31 +3233,18 @@ function readFileAsText(file) {
   });
 }
 
-function reviewAuthorizationEntry(code) {
-  const fields = clientProfileForm.elements;
-  const prefix = "auth" + code;
-  const checkbox = fields[prefix + "UnitsVerified"];
-  const entry = authorizationAllowance({ hours: fields[prefix + "Hours"].value, units: fields[prefix + "Units"].value });
-  checkbox.disabled = entry.enteredUnits === null || !canEditClinical();
-  const review = document.getElementById(prefix + "Review");
-  review.classList.toggle("auth-warning", entry.mismatch || entry.invalid);
-  review.textContent = entry.invalid ? "Check the entered amounts."
-    : entry.enteredUnits !== null ? (entry.mismatch ? "Mismatch. " : "") +
-      `${entry.enteredUnits} units equal ${formatUsageNumber(entry.equivalentHours)} hours.`
-    : entry.approvedUnits !== null ? `Equivalent to ${entry.approvedUnits} units (calculated).` : "";
+function displayApprovedHours(code) {
+  const units = clientProfileForm.elements["auth" + code + "Units"].value;
+  const { approvedHours } = authorizationAllowance({ units });
+  document.getElementById("auth" + code + "Hours").value = approvedHours === null
+    ? "Enter approved units" : formatUsageNumber(approvedHours);
 }
 
 function readAuthorizationEntries() {
   const changes = {};
   for (const code of authorizationCodes) {
-    const prefix = "auth" + code;
-    for (const suffix of ["Hours","Units","UnitsVerified"]) {
-      const field = clientProfileForm.elements[prefix + suffix];
-      const value = field.type === "checkbox" ? field.checked : field.value;
-      if (String(value) === field.dataset.savedValue && field.dataset.reviewed !== "true") continue;
-      changes[field.name] = value;
-      if (value === true) changes[prefix + "Units"] = clientProfileForm.elements[prefix + "Units"].value;
-    }
+    const input = clientProfileForm.elements["auth" + code + "Units"];
+    if (input.value !== input.dataset.savedValue) changes[input.name] = input.value;
   }
   return changes;
 }
@@ -3733,17 +3712,10 @@ function syncClientProfileForm() {
   clientProfileForm.elements.authorizationNotes.value = client.profile?.authorization?.notes || "";
   for (const code of authorizationCodes) {
     const service = client.profile?.authorization?.services?.[code] || {};
-    const prefix = "auth" + code;
-    for (const [suffix, value] of [["Hours", service.hours], ["Units", service.units]]) {
-      const input = clientProfileForm.elements[prefix + suffix];
-      input.value = value ?? "";
-      input.dataset.savedValue = input.value;
-    }
-    const checkbox = clientProfileForm.elements[prefix + "UnitsVerified"];
-    checkbox.checked = service.unitsVerified === true;
-    checkbox.dataset.savedValue = String(checkbox.checked);
-    delete checkbox.dataset.reviewed;
-    reviewAuthorizationEntry(code);
+    const input = clientProfileForm.elements["auth" + code + "Units"];
+    input.value = service.units ?? "";
+    input.dataset.savedValue = input.value;
+    displayApprovedHours(code);
   }
   clientProfileForm.elements.assessmentType.value = client.profile?.assessment?.type || "";
   clientProfileForm.elements.assessmentDate.value = client.profile?.assessment?.date || "";
@@ -8762,27 +8734,17 @@ function renderAuthorizationUsage() {
   authorizationUsage.innerHTML = usage.map(row => {
     const hours = value => formatUsageNumber(value) + " hours";
     const units = value => formatUsageNumber(value) + " units";
-    const allowance = row.enteredUnits !== null
-      ? units(row.enteredUnits) + " · " + hours(row.equivalentHours) + " equivalent"
-      : row.basis === "hours" ? hours(row.enteredHours) + " · " + units(row.approvedUnits) + " equivalent"
-      : row.enteredHours !== null ? hours(row.enteredHours) : "Not recorded";
-    const source = row.verified ? "Verified payer units" : row.basis === "matched" ? "Matching entries"
-      : row.basis === "hours" ? "Entered hours" : "Entered allowance";
-    const warning = row.invalid ? "Invalid allowance. Review the payer record."
-      : row.mismatch ? "Mismatch. Entered " + hours(row.enteredHours) + " differs from the unit equivalent. "
-        + (row.verified ? "Balance uses verified units." : "Verify units or correct the entries.")
-      : !row.verified && row.enteredHours === null && row.enteredUnits > 0 ? "Verify payer units to calculate a balance." : "";
+    const allowance = row.approvedUnits === null ? "Enter approved units"
+      : units(row.approvedUnits) + " · " + hours(row.approvedHours) + " equivalent";
     const over = row.remainingUnits < 0;
     const balance = row.remainingUnits === null ? "Balance unavailable"
-      : row.basis === "hours"
-        ? hours(Math.abs(row.remainingHours)) + (over ? " over authorized hours" : " remaining") + " · " + units(Math.abs(row.remainingUnits)) + " equivalent"
-        : units(Math.abs(row.remainingUnits)) + (over ? " over authorization" : " remaining") + " · " + hours(Math.abs(row.remainingHours)) + " equivalent";
-    const percent = row.percentUsed === null ? "Unavailable" : row.percentUsed + "% of " + (row.basis === "hours" ? "hours" : "units");
+      : over ? units(-row.remainingUnits) + " (" + hours(-row.remainingHours) + ") over authorization"
+      : units(row.remainingUnits) + " remaining · " + hours(row.remainingHours) + " equivalent";
+    const percent = row.percentUsed === null ? "Unavailable" : row.percentUsed + "% of units";
     return `<div>
       <strong>${row.code}</strong>
-      <span>Approved · ${source}</span>
+      <span>Approved</span>
       <b>${allowance}</b>
-      ${warning ? `<span class="auth-warning">${warning}</span>` : ""}
       <span>Used · ${row.periodValid ? units(row.usedUnits) + " · " + hours(row.usedHours) + " recorded" : "Check authorization dates"}</span>
       <span class="${over ? "auth-warning" : row.percentUsed === null ? "" : row.percentUsed >= 80 ? "health-badge medium" : "health-badge low"}">${balance}</span>
       <span>Utilization · ${percent}</span>

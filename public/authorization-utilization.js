@@ -22,29 +22,18 @@ const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value)
   && new Date(`${value}T00:00:00Z`).toISOString().slice(0,10) === value;
 const validTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '');
 
-function allowanceNumber(value, multiplier) {
+function allowanceNumber(value) {
   if (value == null || String(value).trim() === "") return null;
   if (!["string","number"].includes(typeof value)) return null;
   if (typeof value === "string" && !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim())) return null;
   const number = Number(value);
-  return number >= 0 && Number.isSafeInteger(number * multiplier) ? number : null;
+  return number >= 0 && Number.isSafeInteger(number) ? number : null;
 }
 
-// Keep payer entries separate from all display conversions.
+// Historical hours and verification flags never determine the allowance.
 export function authorizationAllowance(service = {}) {
-  const enteredHours = allowanceNumber(service.hours, 4);
-  const enteredUnits = allowanceNumber(service.units, 1);
-  const invalid = (enteredHours === null && Boolean(String(service.hours ?? "").trim()))
-    || (enteredUnits === null && Boolean(String(service.units ?? "").trim()));
-  const verified = service.unitsVerified === true && enteredUnits !== null;
-  const mismatch = enteredHours !== null && enteredUnits !== null && enteredHours * 4 !== enteredUnits;
-  const equivalentHours = enteredUnits === null ? null : enteredUnits / 4;
-  const approvedHours = verified ? equivalentHours : enteredHours;
-  const approvedUnits = enteredUnits ?? (enteredHours === null || invalid ? null : enteredHours * 4);
-  let basis = null;
-  if (verified && enteredUnits > 0) basis = "units";
-  else if (!invalid && !mismatch && enteredHours > 0) basis = enteredUnits === null ? "hours" : "matched";
-  return { enteredHours, enteredUnits, approvedHours, approvedUnits, equivalentHours, verified, invalid, mismatch, basis };
+  const approvedUnits = allowanceNumber(service.units);
+  return { approvedUnits, approvedHours: approvedUnits === null ? null : approvedUnits / 4 };
 }
 
 // Consume existing encounter records only. No ledger, cached usage, or writes.
@@ -93,15 +82,11 @@ export function authorizationUtilization(client, sessions = [], period = client.
     const usedMinutes=rows.filter(row=>row.code===code).reduce((sum,row)=>sum+row.minutes,0);
     const usedUnits=rows.filter(row=>row.code===code).reduce((sum,row)=>sum+row.units,0);
     const usedHours=round(usedMinutes/60);
-    const { basis, approvedUnits, approvedHours } = allowance;
-    const available = periodValid && basis !== null;
-    const hoursOnly = basis === "hours";
-    const remainingUnits = !available ? null : hoursOnly
-      ? round((approvedHours * 60 - usedMinutes) / 15) : approvedUnits - usedUnits;
-    const remainingHours = !available ? null : hoursOnly
-      ? round((approvedHours * 60 - usedMinutes) / 60) : remainingUnits / 4;
-    const percentUsed = !available ? null : round(100 * (hoursOnly
-      ? usedMinutes / (approvedHours * 60) : usedUnits / approvedUnits));
+    const { approvedUnits } = allowance;
+    const available = periodValid && approvedUnits !== null;
+    const remainingUnits = available ? approvedUnits - usedUnits : null;
+    const remainingHours = available ? remainingUnits / 4 : null;
+    const percentUsed = available && approvedUnits > 0 ? round(100 * usedUnits / approvedUnits) : null;
     return {code,usedMinutes,usedHours,usedUnits,...allowance,periodValid,remainingHours,remainingUnits,percentUsed};
   });
 }
