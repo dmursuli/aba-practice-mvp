@@ -15,7 +15,7 @@ export function screeningMessage(result, requiredMonths) {
   return reasons.length ? "Pending — " + reasons.join(" · ") : result.status;
 }
 
-export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluate, candidateFor, canVerify, save }) {
+export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluate, candidateFor, canVerify, treatmentDate, renderPhases, handlePhase, save }) {
   const plan = behavior.reductionObjectives || { version: 0, rows: [] };
   const base = plan.baseline || {};
   const initial = objectiveSelection(plan);
@@ -45,20 +45,24 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     <label hidden><input type="checkbox" name="confirmMeasurementRevision">
       I confirm the new measure for unverified objectives and have reviewed the baseline and wording.
       Revised criteria take effect on save. Mastered objectives retain their original measures.</label>
+    <div class="objective-baseline">
+      <label>Baseline average<input name="average" type="number" min="0" step="any" value="${base.value ?? ""}"></label>
+      <label>Measurement unit<input name="unit" readonly value="${escape(base.unit || "")}"></label>
+      <label>Baseline start date<input name="start" type="date" value="${base.start || ""}"></label>
+      <label>Baseline end date<input name="end" type="date" value="${base.end || ""}"></label>
+      <div>Treatment start date<strong data-treatment-date></strong>
+        ${renderPhases ? '<button type="button" class="secondary-button" data-phases aria-expanded="false">Manage phases</button>' : ""}
+      </div>
+    </div>
+    <div hidden data-timeline-phases></div>
+    <p data-baseline-summary role="status"></p>
     <details data-settings ${!plan.baseline ? "open" : ""}><summary>Baseline and coverage</summary>
     ${plan.baseline ? `<p>Saved ${base.source === "graph" ? "graph baseline" : "clinician-entered baseline"} · ${base.value} ${escape(base.unit)} · ${base.start} to ${base.end}</p>` : ""}
     <div data-candidate hidden>
-      <p data-calculation></p>
       <button type="button" class="secondary-button" data-toggle-baseline></button>
       <label><input type="checkbox" name="acceptBaseline"> I accept this calculated baseline${plan.baseline ? " in place of the saved baseline" : ""}.</label>
     </div>
     <p class="muted" data-baseline-mode></p>
-    <div class="objective-baseline">
-      <label>Baseline average<input name="average" type="number" min="0" step="any" value="${base.value ?? ""}"></label>
-      <label>Measurement unit<input name="unit" readonly value="${escape(base.unit || "")}"></label>
-      <label>Reference start<input name="start" type="date" value="${base.start || ""}"></label>
-      <label>Reference end<input name="end" type="date" value="${base.end || ""}"></label>
-    </div>
     <label>Minimum monthly coverage for this behavior (screening only)
       <select name="minimumSegments">${[1, 2, 3, 4].map(n =>
         `<option value="${n}" ${n === (plan.minimumSegments ?? 4) ? "selected" : ""}>${n} of 4 segments${n === 4 ? " (default)" : ""}</option>`).join("")}</select>
@@ -320,6 +324,10 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
   let selectedUnit;
   const values = () => fields.map(field => field.value);
   function showBaseline() {
+    form.querySelector("[data-baseline-summary]").textContent = candidate
+      ? "Calculated from " + candidate.sessionCount + " baseline session" + (candidate.sessionCount === 1 ? "" : "s")
+        + " · " + formatObjectiveTarget(candidate.value) + " " + candidate.unit + " · " + candidate.start + " to " + candidate.end
+        + (preview ? "" : " · Available for review under Baseline and coverage.") : "";
     const mode = form.querySelector("[data-baseline-mode]");
     mode.textContent = preview ? "Calculated baseline preview. Review the targets and accept before saving."
       : "Enter a documented baseline and dates or leave them blank if unknown.";
@@ -337,10 +345,13 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     });
     average.max = measurementType.value === "percentage" ? "100" : "";
     drafts.forEach(draft => draft.regenerate());
-    if (drafts.size) refresh();
+    refresh();
   }
-  function switchMeasurement() {
-    if (selectedUnit !== undefined && !preview) manual.set(selectedUnit, values());
+  function switchMeasurement(phaseChanged = false) {
+    if (selectedUnit !== undefined && !preview) {
+      if (average.value || start.value || end.value) manual.set(selectedUnit, values());
+      else manual.delete(selectedUnit);
+    }
     const type = measurementType.value;
     durationUnit.parentElement.hidden = type !== "duration";
     durationUnit.required = type === "duration";
@@ -349,23 +360,46 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     const key = measurementKey(type, selectedUnit);
     candidate = key && candidateFor(key);
     const original = selectedUnit === initial.unit && plan.baseline;
-    preview = Boolean(candidate && !original && !manual.has(selectedUnit));
+    preview = Boolean(candidate && ((phaseChanged && preview) || (!original && !manual.has(selectedUnit))));
     confirmMeasurementRevision.checked = false;
     confirmMeasurementRevision.required = revision();
     confirmMeasurementRevision.parentElement.hidden = !revision();
     form.querySelector("[data-candidate]").hidden = !candidate;
-    form.querySelector("[data-calculation]").textContent = candidate
-      ? "Calculated from " + candidate.sessionCount + " baseline session" + (candidate.sessionCount === 1 ? "" : "s")
-        + " · " + candidate.value + " " + candidate.unit + " · " + candidate.start + " to " + candidate.end : "";
+    form.querySelector("[data-treatment-date]").textContent = treatmentDate() || "Not established";
     form.querySelector("[data-measure-warning]").textContent = !key
       ? "Select a supported measurement and unit before saving."
       : (candidate ? "" : "Baseline unavailable from graph observations. No eligible baseline for " + selectedUnit + ". ")
         + (type === "duration" ? "Only durations with the selected time unit are eligible. Unitless values are excluded." : "");
-    if (drafts.size || revision()) settings.open = true;
+    if (drafts.size || revision() || phaseChanged) settings.open = true;
     showBaseline();
   }
   if (plan.baseline) manual.set(initial.unit, values());
-  measurementType.onchange = durationUnit.onchange = switchMeasurement;
+  measurementType.onchange = durationUnit.onchange = () => switchMeasurement();
+  const phases = form.querySelector("[data-timeline-phases]");
+  const manage = form.querySelector("[data-phases]");
+  if (manage) {
+    manage.onclick = () => {
+      phases.hidden = !phases.hidden;
+      manage.setAttribute("aria-expanded", String(!phases.hidden));
+      if (phases.hidden) phases.replaceChildren();
+      else renderPhases(phases);
+    };
+    phases.onclick = async event => {
+      const button = event.target.closest("button");
+      if (!button || form.inert) return;
+      form.inert = true;
+      dialog.oncancel = event => event.preventDefault();
+      try {
+        if (await handlePhase(button, phases)) {
+          panels.querySelectorAll("input:checked").forEach(input => input.checked = false);
+          switchMeasurement(true);
+        }
+      } finally {
+        form.inert = false;
+        dialog.oncancel = null;
+      }
+    };
+  }
   form.querySelector("[data-toggle-baseline]").onclick = () => {
     if (!preview) manual.set(selectedUnit, values());
     preview = !preview;

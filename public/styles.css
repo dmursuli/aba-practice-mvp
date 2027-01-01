@@ -2262,6 +2262,9 @@ button:focus-visible {
 
 .objective-editor::backdrop { background: rgb(15 32 50 / 45%); }
 .objective-baseline { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.objective-editor [data-treatment-date] { display: block; margin: 6px 0; }
+.objective-editor [data-phases] { min-height: 32px; padding: 4px 10px; }
+.objective-editor [data-baseline-summary]:empty { display: none; }
 .objective-editor table { width: 100%; margin-top: 12px; text-align: left; border-collapse: collapse; }
 .objective-editor td, .objective-editor th { padding: 8px; border-bottom: 1px solid var(--line); }
 .objective-editor tbody tr { cursor: pointer; }

@@ -1,5 +1,5 @@
 import { behaviorObjectiveReport, renderBehaviorObjectives } from "./report-behavior-objectives.js";
-import { objectiveSchedule, objectiveBaselineCandidate } from "./behavior-objective-evaluation.js";
+import { objectiveSchedule, objectiveBaselineCandidate, treatmentStart } from "./behavior-objective-evaluation.js";
 import { openObjectiveEditor } from "./behavior-objective-editor.js";
 import { behaviorDecisionDates, behaviorLevels, behaviorNarrative } from "./report-behavior-levels.js";
 import { applyReportGraphInclusion } from "./report-graph-inclusion.js";
@@ -11170,12 +11170,11 @@ function renderBehaviorPhaseEditor(mount, behaviorId, decisionId = "") {
   }
 }
 
-async function handleBehaviorPhaseControl(button) {
+async function handleBehaviorPhaseControl(button, mount = button.closest(".plan-target").querySelector("[data-behavior-phase-editor]")) {
   if (!canEditClinical() || button.disabled) return;
   const behaviorId = button.dataset.manageBehaviorPhase || button.dataset.saveBehaviorPhase
     || button.dataset.correctBehaviorPhase || button.dataset.cancelBehaviorPhase;
   const decisionId = button.dataset.decisionId;
-  const mount = button.closest(".plan-target").querySelector("[data-behavior-phase-editor]");
   const clientId = currentClient()?.id;
   const active = () => currentView() === "plan" && currentClient()?.id === clientId && mount.isConnected;
   button.disabled = true;
@@ -11228,6 +11227,7 @@ async function handleBehaviorPhaseControl(button) {
     renderBehaviorPhaseEditor(mount, behaviorId);
     mount.querySelector("[data-behavior-phase-message]").textContent = decisionId
       ? "Decision corrected. Session records and saved reports are unchanged." : "Phase saved. Session records are unchanged.";
+    return true;
   } catch (error) {
     if (active()) (mount.querySelector("[data-behavior-phase-message]") || planMessage).textContent = error.message;
   } finally { button.disabled = false; }
@@ -11675,11 +11675,17 @@ async function handlePlanClick(event) {
     const loaded = await ensureClientSessionsLoaded(clientId);
     objectives.disabled = false;
     if (currentClient()?.id !== clientId || currentView() !== "plan") return;
-    const config = graphPhaseConfig(graphTrendKey("behavior", id));
+    const config = () => graphPhaseConfig(graphTrendKey("behavior", id));
     const sessions = loaded && !state.sessionsLoadedHasMore ? currentSessions() : null;
-    const candidateFor = measure => sessions && objectiveBaselineCandidate(sessions, clientId, id, config, today, measure);
+    const candidateFor = measure => sessions && objectiveBaselineCandidate(sessions, clientId, id, config(), today, measure);
     return openObjectiveEditor(behavior, {
       escapeHtml, cryptoId, today, candidateFor, canVerify: state.currentUser.role === "bcba",
+      treatmentDate: () => treatmentStart(config(), today),
+      renderPhases: sessions && (mount => renderBehaviorPhaseEditor(mount, id)),
+      handlePhase: (button, mount) => {
+        if (currentClient()?.id !== clientId || currentView() !== "plan") return;
+        return handleBehaviorPhaseControl(button, mount);
+      },
       evaluate(plan) {
         const history = currentClient()?.id === clientId && hasFullClientSessions(clientId) && !state.sessionsLoadedHasMore
           ? currentSessions() : null;

@@ -245,7 +245,7 @@ export function evaluateObjectives(behavior, sessions, client, config, today, la
   return results;
 }
 
-function treatmentStart(config, today) {
+export function treatmentStart(config, today) {
   let start = "";
   const phases = behaviorPhaseRecords(config, today).sort((a,b) => a.date.localeCompare(b.date));
   for (const [index, line] of phases.entries()) {
