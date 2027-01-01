@@ -186,3 +186,26 @@ test("validator can cancel duplicate imports or replace them", () => {
   assert.equal(replacePreview.summary.importableRows, 1);
   assert.equal(replacePreview.rows[0].commitAction, "update");
 });
+
+test("behavior header inference requires one unambiguous measure and preserves generic legacy rows", () => {
+  const check = (header,measurementType="") => validateHistoricalImportRows({
+    client, dataType:"behavior", selectedReference:{id:"behavior-1"}, measurementType,
+    rows:parseHistoricalImportCsv("Date,"+header+"\n2024-03-15,12","behavior")
+  });
+  for (const [header,type] of [["Frequency","frequency"],["Count","frequency"],["%","percentage"],
+    ["Percentage","percentage"],["Duration","duration"],["Rate","rate"]]) {
+    const row=check(header).rows[0];
+    assert.equal(row.commitShape.measurementType,type);
+    assert.equal(row.commitShape.inferredMeasurementHeader,header.toLowerCase());
+  }
+  for(const header of ["Value","Data","Aggression"]){
+    assert.equal(check(header).summary.importableRows,0);
+    assert.equal(check(header,"frequency").summary.importableRows,1);
+    assert.equal(check(header,"percentage").summary.importableRows,1);
+  }
+  assert.equal(check("Value","frequency").summary.warningRows,1);
+  assert.match(buildHistoricalImportCsvTemplate("behavior","percentage"),/Percentage/);
+  assert.equal(parseHistoricalImportCsv("Date,Notes,Aggression\n2024-03-15,4,12","behavior")[0].value,"12");
+  assert.throws(()=>parseHistoricalImportCsv("Date,Notes\n2024-03-15,12","behavior"),/one identifiable/);
+  assert.throws(()=>parseHistoricalImportCsv("Date,Frequency,Percentage\n2024-03-15,12,50","behavior"),/Multiple measurement/);
+});

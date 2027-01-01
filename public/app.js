@@ -12,7 +12,7 @@ import { graphScopeVisibility } from "./graph-ui.js";
 import { graphNumericValue, documentedBehaviorPhase, normalizeBehaviorPhase } from "./graph-values.js";
 import { historicalProgramDates, buildSkillMeasurementChart, recoverSkillEntries, skillIntroductionDates, skillObservationValue, skillGraphMeasurement, skillMeasurementSettings } from "./skill-graph-measurements.js";
 import { behaviorObservationValues, behaviorMeasurementGate, behaviorMeasurementLabel, drawBehaviorMeasurementChart, buildBehaviorMeasurementAnalysis } from "./behavior-graph-measurements.js";
-import { buildHistoricalImportCsvTemplate, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
+import { buildHistoricalImportCsvTemplate, normalizeHistoricalMeasurementType, parseHistoricalImportCsv, validateHistoricalImportRows } from "./historical-import-utils.js";
 import { isParentTrainingRecord, adjustParentTrainingResponse, buildEditableParentTrainingSummary, explicitParentTrainingGoalState, filterMasteredGoalsForPeriod, parentTrainingCollectionMetrics, parentTrainingGoalKey, parentTrainingGoalLabel, parentTrainingGoalLifecycleState, parentTrainingGoalMasteryDate, summarizeParentTrainingReport } from "./parent-training-report.js";
 import { calculateRbtFidelity, setRbtFidelityResponse } from "./rbt-fidelity.js";
 import { completedSessionDisclosure, reportSessionCounts, reportSessionRecords, validReportDate, buildCompactGraphAnalysisSentence, buildEditableSkillAcquisitionSummary, buildFunderDraftRecord, estimateJsonBytes, graphPhaseStoreSource, hasMeaningfulFunderReportDraft, parseNumberedObjectives, sanitizeAssessmentDocumentRefs, sanitizeCustomPhaseLines, sanitizeTrendVisibilityMap, summarizeSkillAcquisitionReport } from "./report-utils.js";
@@ -1246,6 +1246,7 @@ function bindEvents() {
   historicalImportDataTypeSelect?.addEventListener("change", handleHistoricalImportTypeChange);
   historicalImportMeasurementTypeSelect?.addEventListener("change", () => {
     state.historicalImportPreview = null;
+    historicalImportMessage.textContent = "";
     renderHistoricalImport();
   });
   historicalImportReferenceSelect?.addEventListener("change", () => {
@@ -1632,7 +1633,8 @@ async function handleCancelAuthFlow() {
 }
 
 function handleHistoricalImportTypeChange() {
-  populateHistoricalImportMeasurementSelect();
+  historicalImportMessage.textContent = "";
+  populateHistoricalImportMeasurementSelect(true);
   populateHistoricalImportReferenceSelect();
   state.historicalImportRows = [blankHistoricalImportRow(currentHistoricalImportDataType())];
   state.historicalImportPreview = null;
@@ -1651,7 +1653,11 @@ function handleHistoricalImportRowInput(event) {
   const row = state.historicalImportRows.find((item) => item.id === rowNode.dataset.historicalRow);
   if (!row) return;
   row[event.target.dataset.importField] = event.target.value;
+  if (!state.historicalImportPreview) return;
   state.historicalImportPreview = null;
+  historicalImportMessage.textContent = "";
+  renderHistoricalImportSummary();
+  renderHistoricalImportPreview();
 }
 
 function handleHistoricalImportRowClick(event) {
@@ -1670,12 +1676,19 @@ async function handleHistoricalImportCsvSelected(event) {
   if (!file) return;
   historicalImportMessage.textContent = "";
   try {
-    const parsedRows = parseHistoricalImportCsv(await file.text(), currentHistoricalImportDataType());
+    const dataType = currentHistoricalImportDataType();
+    const parsedRows = parseHistoricalImportCsv(await file.text(), dataType);
+    if (dataType !== currentHistoricalImportDataType()) return;
     if (!parsedRows.length) {
       historicalImportMessage.textContent = "That CSV file did not include any import rows.";
       return;
     }
+    if (dataType === "behavior") {
+      const inferred = normalizeHistoricalMeasurementType(parsedRows[0].inferredMeasurementHeader, dataType);
+      if (inferred) historicalImportMeasurementTypeSelect.value = inferred;
+    }
     state.historicalImportRows = parsedRows.map((row) => ({
+      inferredMeasurementHeader: row.inferredMeasurementHeader,
       id: crypto.randomUUID(),
       rowNumber: row.__rowNumber,
       date: row.date || "",
@@ -1699,7 +1712,7 @@ async function handleHistoricalImportCsvSelected(event) {
 }
 
 function handleDownloadHistoricalImportTemplate() {
-  const csv = buildHistoricalImportCsvTemplate(currentHistoricalImportDataType());
+  const csv = buildHistoricalImportCsvTemplate(currentHistoricalImportDataType(), currentHistoricalImportMeasurementType());
   downloadFile(`historical-import-template-${currentHistoricalImportDataType()}.csv`, csv, "text/csv");
 }
 
@@ -1737,6 +1750,10 @@ async function handleCommitHistoricalImport(event) {
   });
   state.historicalImportPreview = preview;
   renderHistoricalImport();
+  if (preview.summary.measurementConflict) {
+    historicalImportMessage.textContent = "Resolve measurement conflicts below before importing.";
+    return;
+  }
   if (preview.summary.importableRows === 0) {
     historicalImportMessage.textContent = preview.summary.errorRows
       ? "No valid rows are ready to import yet."
@@ -4136,10 +4153,10 @@ function currentHistoricalImportMeasurementType() {
   return historicalImportMeasurementTypeSelect?.value || options[0]?.id || "percentage";
 }
 
-function populateHistoricalImportMeasurementSelect() {
+function populateHistoricalImportMeasurementSelect(reset = false) {
   if (!historicalImportMeasurementTypeSelect) return;
   const options = historicalImportMeasurementOptions();
-  const current = options.some((option) => option.id === historicalImportMeasurementTypeSelect.value)
+  const current = !reset && options.some((option) => option.id === historicalImportMeasurementTypeSelect.value)
     ? historicalImportMeasurementTypeSelect.value
     : options[0]?.id;
   historicalImportMeasurementTypeSelect.innerHTML = options.map((option) => (
@@ -4310,6 +4327,7 @@ function historicalImportRowsToPayload() {
         goal: reference?.label || "",
         target: reference?.label || "",
         targetId: reference?.id || "",
+        inferredMeasurementHeader: row.inferredMeasurementHeader,
         measurementType,
         value: row.value,
         phase: row.phase,
@@ -4337,6 +4355,18 @@ function historicalImportRowsToPayload() {
 function renderHistoricalImportSummary() {
   if (!historicalImportSummary) return;
   const preview = state.historicalImportPreview;
+  if (currentHistoricalImportDataType() === "behavior") {
+    const headers = [...new Set(state.historicalImportRows.map(row => row.inferredMeasurementHeader || "Manual entry"))];
+    historicalImportSummary.innerHTML = `
+      <div><strong>${escapeHtml(currentHistoricalImportReferenceLabel())}</strong><span>Behavior</span></div>
+      <div><strong>${escapeHtml(historicalImportValueLabel())}</strong><span>Selected measurement</span></div>
+      <div><strong>${escapeHtml(headers.join(", "))}</strong><span>CSV measurement header</span></div>
+      <div><strong>${state.historicalImportRows.length}</strong><span>Observations staged</span></div>
+      ${preview ? `<div><strong>${preview.summary.importableRows}</strong><span>Ready to import</span></div>
+        <div><strong>${preview.summary.errorRows}</strong><span>Rows with errors</span></div>
+        <div><strong>${preview.summary.warningRows}</strong><span>Rows with warnings</span></div>` : ""}`;
+    return;
+  }
   if (!preview) {
     historicalImportSummary.innerHTML = `
       <div><strong>${state.historicalImportRows.length}</strong><span>Rows staged</span></div>
@@ -4362,6 +4392,7 @@ function renderHistoricalImportPreview() {
     return;
   }
   historicalImportPreviewTable.innerHTML = `
+    ${preview.summary.measurementConflict ? '<p role="alert">Import blocked. Resolve measurement conflicts before saving any rows.</p>' : ""}
     <p><strong>Selected ${currentHistoricalImportDataType() === "behavior" ? "Behavior" : currentHistoricalImportDataType() === "caregiver_training" ? "Caregiver Target" : "Skill Target"}:</strong> ${escapeHtml(currentHistoricalImportReferenceLabel())}</p>
     <div class="report-table-wrap">
       <table class="fade-plan-table">
@@ -4386,7 +4417,7 @@ function renderHistoricalImportPreview() {
                 ? "Duplicate skipped"
                 : row.commitAction === "update"
                   ? "Replace duplicate"
-                  : "Ready";
+                  : preview.summary.measurementConflict ? "Blocked" : "Ready";
             return `
               <tr>
                 <td>${row.rowNumber}</td>

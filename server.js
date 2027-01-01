@@ -608,6 +608,7 @@ function applyHistoricalImportRowToSession(session, row, metadata) {
     session.behaviors.push({
       behaviorId: row.behaviorId,
       frequency: Number(row.frequency || row.value || 0),
+      ...(row.inferredMeasurementHeader && { historicalImportMeasurementHeader: row.inferredMeasurementHeader }),
       duration: "",
       intensity: "",
       phase: row.phase,
@@ -649,6 +650,7 @@ function updateHistoricalImportEntry(existing, row, metadata) {
   }
   if (existing.kind === "behavior") {
     Object.assign(existing.behavior, {
+      historicalImportMeasurementHeader: row.inferredMeasurementHeader || "",
       frequency: Number(row.frequency || row.value || 0),
       ...(row.phase ? { phase: row.phase, phaseDocumented: true } : {}),
       historicalImportMeasurementType: metadata.measurementType,
@@ -3496,6 +3498,10 @@ export function createAppServer() {
       });
       if (!preview.rows.length) {
         sendJson(res, 400, { errors: ["Add at least one historical data row before importing."] });
+        return;
+      }
+      if (preview.summary.measurementConflict) {
+        sendJson(res, 400, { errors: ["Resolve measurement conflicts before importing."], preview });
         return;
       }
       if (preview.summary.importableRows === 0) {

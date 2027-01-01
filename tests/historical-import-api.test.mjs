@@ -514,3 +514,90 @@ test("duplicate strategy cancel blocks duplicate imports without importing any r
   assert.equal(result.json.preview.rows[0].commitAction, "cancel");
   assert.equal(result.json.preview.summary.importableRows, 0);
 });
+
+test("a behavior measurement conflict rejects the entire batch before writing", async () => {
+  resetRuntimeState();
+  await resetDb();
+  const cookie = await loginAs();
+  const first = {date:"2024-03-14",value:8};
+  for (const row of [
+    { inferredMeasurementHeader:"Frequency" },
+    { measurementType:"frequency" },
+    { measurementType:"unknown" },
+    { measurementType:"percentage", measurementtype:"duration" },
+    { inferredMeasurementHeader:"Fidelity" }
+  ]) {
+    const result = await request("/api/historical-imports", {
+      method:"POST", cookie, body:{
+        clientId:"client-1", dataType:"behavior", measurementType:"percentage",
+        selectedReference:{id:"behavior-1"}, rows:[first,{date:"2024-03-15",value:12,...row}]
+      }
+    });
+    assert.equal(result.response.status,400);
+    assert.equal(result.json.preview.summary.importableRows,0);
+    assert.equal(result.json.preview.summary.measurementConflict,true);
+  }
+  assert.deepEqual((await request("/api/clients/client-1/sessions",{cookie})).json.sessions,[]);
+});
+
+test("behavior CSV selection, preview, conflict resolution and persisted source agree", async t => {
+  resetRuntimeState();
+  await resetDb();
+  const { chromium } = await import("playwright");
+  const browser = await chromium.launch();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  page.on("pageerror",error=>t.diagnostic(error.message));
+  const login = await page.request.post(baseUrl+"/api/auth/login",{data:{username:"admin",password:"admin123"}});
+  assert.equal(login.status(),200);
+  await page.goto(baseUrl+"/?view=import&client=client-1");
+  const category = page.locator("#historical-import-data-type");
+  const measure = page.locator("#historical-import-measurement-type");
+  const summary = page.locator("#historical-import-summary");
+  const message = page.locator("#historical-import-message");
+  const upload = async (header,day) => {
+    await page.locator("#historical-import-csv").setInputFiles({
+      name:"synthetic.csv",mimeType:"text/csv",
+      buffer:Buffer.from("Date,"+header+",Phase\n2024-03-"+day+",12,baseline")
+    });
+    await message.filter({hasText:"Loaded 1 row"}).waitFor();
+  };
+  await category.waitFor();
+  assert.equal(await measure.inputValue(),"percentage");
+  await category.selectOption("behavior");
+  assert.equal(await measure.inputValue(),"frequency");
+  await measure.selectOption("percentage");
+  await upload("Frequency",15);
+  assert.equal(await measure.inputValue(),"frequency");
+  await measure.selectOption("percentage");
+  await page.click("#historical-import-preview");
+  await page.getByText(/CSV measurement header conflicts/).waitFor();
+  assert.equal(await measure.inputValue(),"percentage");
+  await page.click("#historical-import-commit");
+  await message.filter({hasText:"Resolve measurement conflicts"}).waitFor();
+  await measure.selectOption("frequency");
+  for (const type of ["frequency","percentage"]) {
+    if (type === "percentage") await upload("Percentage",16);
+    await page.locator('[data-import-field="value"]').fill("13");
+    await page.click("#historical-import-preview");
+    await message.filter({hasText:"Preview ready"}).waitFor();
+    assert.equal(await measure.inputValue(),type);
+    const headings = await summary.locator("strong").allTextContents();
+    assert.deepEqual(headings.slice(0,5),["Aggression",type==="frequency"?"Frequency":"Percentage",type,"1","1"]);
+    const pending = page.waitForResponse(r=>r.request().method()==="POST" && r.url().endsWith("/api/historical-imports"));
+    await page.click("#historical-import-commit");
+    const response = await pending;
+    assert.equal(response.status(),201);
+    assert.equal((await response.json()).preview.rows[0].raw.inferredMeasurementHeader,type);
+    await message.filter({hasText:"Historical import saved"}).waitFor();
+  }
+  await category.selectOption("caregiver_training");
+  assert.equal(await measure.inputValue(),"fidelity");
+  await category.selectOption("behavior");
+  assert.equal(await measure.inputValue(),"frequency");
+  const {sessions} = await (await page.request.get(baseUrl+"/api/clients/client-1/sessions")).json();
+  const entries = sessions.sort((a,b)=>a.date.localeCompare(b.date)).map(s=>s.behaviors[0]);
+  assert.deepEqual(entries.map(e=>[e.frequency,e.historicalImportMeasurementHeader,e.historicalImportMeasurementType]),
+    [[13,"frequency","frequency"],[13,"percentage","percentage"]]);
+});

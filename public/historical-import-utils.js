@@ -14,6 +14,10 @@ const SETTING_HEADERS = new Set(["setting", "location"]);
 const PHASE_HEADERS = new Set(["phase"]);
 const DENOMINATOR_HEADERS = new Set(["denominator", "trials", "opportunities"]);
 
+function isMetadataHeader(header) {
+  return [DATE_HEADERS, NOTES_HEADERS, SETTING_HEADERS, PHASE_HEADERS, DENOMINATOR_HEADERS].some(set => set.has(header));
+}
+
 export function normalizeHistoricalImportDataType(value = "") {
   const normalized = normalizeText(value).replace(/[\s-]+/g, "_");
   if (["skill", "skills", "skill_acquisition", "skillacquisition"].includes(normalized)) return "skill";
@@ -29,10 +33,10 @@ export function normalizeHistoricalMeasurementType(value = "", dataType = "") {
     if (["percentage", "percent", "independence"].includes(normalized)) return "percentage";
   }
   if (type === "behavior") {
-    if (["frequency", "count", "occurrences", "value", "data"].includes(normalized)) return "frequency";
+    if (["frequency", "count", "occurrences"].includes(normalized)) return "frequency";
     if (["duration"].includes(normalized)) return "duration";
     if (["rate"].includes(normalized)) return "rate";
-    if (["percentage", "percent"].includes(normalized)) return "percentage";
+    if (["percentage", "percent", "%"].includes(normalized)) return "percentage";
   }
   if (type === "caregiver_training") {
     if (["fidelity", "percentage", "percent"].includes(normalized)) return "fidelity";
@@ -79,7 +83,7 @@ function csvEscape(value) {
   return `"${text.replace(/"/g, "\"\"")}"`;
 }
 
-export function buildHistoricalImportCsvTemplate(dataType = "skill") {
+export function buildHistoricalImportCsvTemplate(dataType = "skill", measurementType = "frequency") {
   const normalizedType = normalizeHistoricalImportDataType(dataType) || "skill";
   const behaviorHeader = {
     frequency: "Frequency",
@@ -93,8 +97,8 @@ export function buildHistoricalImportCsvTemplate(dataType = "skill") {
       row: ["3/15/2024", "80", "Historical independence percentage"]
     },
     behavior: {
-      header: ["Date", behaviorHeader.frequency, "Notes"],
-      row: ["3/15/2024", "18", "Historical paper frequency"]
+      header: ["Date", behaviorHeader[measurementType] || behaviorHeader.frequency, "Notes"],
+      row: ["3/15/2024", "18", "Historical observation"]
     },
     caregiver_training: {
       header: ["Date", "Fidelity", "Notes"],
@@ -148,8 +152,20 @@ export function parseHistoricalImportCsv(text = "", dataType = "") {
   const [headerRow, ...dataRows] = filtered;
   const headers = headerRow.map((value) => normalizeText(value).replace(/[\s-]+/g, ""));
   const dateIndex = headers.findIndex((header) => DATE_HEADERS.has(header));
-  const recognizedValueIndex = headers.findIndex(header => VALUE_HEADERS.has(header)
-    || (dataType === "skill" && ["percent", "independence"].includes(header)));
+  const valueHeader = header => VALUE_HEADERS.has(header)
+    || (dataType === "behavior" && normalizeHistoricalMeasurementType(header, dataType))
+    || (dataType === "skill" && ["percent", "independence"].includes(header));
+  let recognizedValueIndex = headers.findIndex(valueHeader);
+  if (dataType === "behavior") {
+    if (headers.filter(valueHeader).length > 1) {
+      throw new Error("Multiple measurement columns found. Import one measurement column at a time.");
+    }
+    if (recognizedValueIndex < 0) {
+      const candidates = headers.filter(header => header && !isMetadataHeader(header));
+      if (candidates.length !== 1) throw new Error("Provide one identifiable behavior measurement column.");
+      recognizedValueIndex = headers.indexOf(candidates[0]);
+    }
+  }
   const candidateIndex = dateIndex === 0 && headers.length === 2
     ? 1
     : recognizedValueIndex >= 0
@@ -418,7 +434,8 @@ function buildCommitShape(dataType, resolved, row, value, denominator) {
       date: cleanText(row.date),
       setting: cleanText(row.setting) || "Historical import",
       phase: normalizeBehaviorPhase(row.phase),
-      measurementType: cleanText(row.measurementType || "frequency"),
+      measurementType: row.measurementType,
+      inferredMeasurementHeader: row.inferredMeasurementHeader,
       value: Number(value),
       notes: cleanText(row.notes),
       behaviorId: resolved.behaviorId,
@@ -467,6 +484,7 @@ export function validateHistoricalImportRows({
       target: cleanText(rawRow.target),
       programId: cleanText(rawRow.programId),
       targetId: cleanText(rawRow.targetId || rawRow.targetid),
+      inferredMeasurementHeader: cleanText(rawRow.inferredMeasurementHeader),
       measurementType: normalizeHistoricalMeasurementType(
         rawRow.measurementType || rawRow.measurementtype || measurementType || rawRow.inferredMeasurementHeader,
         normalizedType
@@ -480,6 +498,24 @@ export function validateHistoricalImportRows({
     };
     const errors = [];
     const warnings = [];
+    let measurementConflict = false;
+    if (normalizedType === "behavior") {
+      const header = normalizeText(row.inferredMeasurementHeader);
+      const inferred = normalizeHistoricalMeasurementType(header, normalizedType);
+      const declarations = [measurementType, rawRow.measurementType, rawRow.measurementtype]
+        .filter(value => cleanText(value)).map(value => normalizeHistoricalMeasurementType(value, normalizedType));
+      if (!row.measurementType || row.dataType !== normalizedType || declarations.some(type => type !== row.measurementType)) {
+        measurementConflict = true;
+        if (row.measurementType) errors.push("Choose one consistent behavior measurement type for this import.");
+      }
+      if ((inferred && inferred !== row.measurementType) || ["fidelity", "independence", "intensity"].includes(header)
+        || isMetadataHeader(header)) {
+        measurementConflict = true;
+        errors.push("CSV measurement header conflicts with the selected type. Match the selection to the source or correct the CSV.");
+      } else if (header && !inferred && row.measurementType) {
+        warnings.push("The CSV header does not specify a unit. Verify the selected measurement against the source.");
+      }
+    }
     if (!row.dataType) errors.push("Data type is required.");
     if (!isValidDate(rawRow.date || row.date)) errors.push("Enter a valid date.");
     if (row.date && isFutureDate(row.date, today)) warnings.push("Date is in the future. Review before importing.");
@@ -560,6 +596,7 @@ export function validateHistoricalImportRows({
       rowNumber: row.rowNumber,
       dataType: normalizedType,
       raw: row,
+      measurementConflict,
       resolved,
       errors,
       warnings,
@@ -571,15 +608,17 @@ export function validateHistoricalImportRows({
   });
 
   const validRows = previewRows.filter((row) => !row.errors.length);
+  const measurementConflict = previewRows.some(row => row.measurementConflict);
   return {
     rows: previewRows,
     summary: {
+      measurementConflict,
       totalRows: previewRows.length,
       validRows: validRows.length,
       errorRows: previewRows.filter((row) => row.errors.length).length,
       warningRows: previewRows.filter((row) => row.warnings.length).length,
       duplicateRows: previewRows.filter((row) => row.existingDuplicate).length,
-      importableRows: previewRows.filter((row) => !row.errors.length && !["skip", "cancel"].includes(row.commitAction)).length,
+      importableRows: measurementConflict ? 0 : previewRows.filter((row) => !row.errors.length && !["skip", "cancel"].includes(row.commitAction)).length,
       skippedRows: previewRows.filter((row) => row.commitAction === "skip").length
     }
   };
