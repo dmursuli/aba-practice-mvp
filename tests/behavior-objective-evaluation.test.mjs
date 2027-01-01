@@ -346,3 +346,21 @@ test("start dates for new and legacy rows use only a treatment boundary or relia
   historical.verifiedBy = "";
   assert.equal(schedule().evaluations.get("two").effective,"");
 });
+
+test("progression and interval evidence use only the selected measurement and time unit", () => {
+  const sessions = history();
+  for (const session of sessions) Object.assign(session.behaviors[0],{percentage:95,duration:"1 minute"});
+  function score(measurementType, unit) {
+    const b = sequence();
+    Object.assign(b.reductionObjectives,{measurementType,measurementUnit:unit,baseline:{...baseline,unit}});
+    return progress(b,sessions).get("STO 1");
+  }
+  assert.equal(score("frequency","instances/session").suggested,"2024-03-31");
+  assert.equal(score("percentage","%").suggested,"");
+  assert.equal(score("percentage","%").earlier[0].average,95);
+  assert.equal(score("duration","minutes/session").months[0].average,1);
+  assert.equal(score("duration","seconds/session").months[0].count,0);
+  assert.equal(score("percentage","instances/session").suggested,"");
+  sessions[0].behaviors[0] = {behaviorId:"b",frequency:1,historicalImportMeasurementType:"percentage"};
+  assert.equal(score("frequency","instances/session").suggested,"");
+});

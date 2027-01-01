@@ -15,10 +15,45 @@ function excluded(record) {
 }
 
 export function objectiveMeasure(unit) {
-  const name = unit?.trim().toLowerCase();
+  const name = typeof unit === "string" ? unit.trim().toLowerCase() : "";
   if (/^(instances?|occurrences?|events?|counts?|frequency)\s*(\/| per )\s*session$/.test(name)) return "frequency";
   if (["%", "percent", "percentage"].includes(name)) return "percentage";
+  if (name === "seconds/session" || name === "minutes/session") return name;
   return null;
+}
+
+const objectiveUnits = Object.freeze({
+  frequency: "instances/session", percentage: "%", duration: null
+});
+
+export function measurementKey(type, unit) {
+  const key = objectiveMeasure(unit);
+  if (type === "duration") return key?.endsWith("/session") ? key : null;
+  return (type === "frequency" || type === "percentage") && key === type ? key : null;
+}
+
+export function objectiveSelection(plan) {
+  const savedUnit = plan?.baseline?.unit || plan?.measurementUnit
+    || plan?.rows?.find(row => row.baseline?.unit)?.baseline.unit;
+  const key = objectiveMeasure(savedUnit);
+  const type = plan?.measurementType || (key?.endsWith("/session") ? "duration" : key)
+    || (savedUnit ? "unsupported" : "frequency");
+  return { type, unit: savedUnit || objectiveUnits[type] || "" };
+}
+
+// The legacy duration field is free text. Never assign a time unit to a bare number.
+function durationObservation(entry, points) {
+  const raw = typeof entry.duration === "string" ? entry.duration.trim() : "";
+  const match = /^(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m)$/i.exec(raw);
+  const unit = value => /^(seconds?|secs?|s)$/i.test(value) ? "seconds/session"
+    : /^(minutes?|mins?|m)$/i.test(value) ? "minutes/session" : null;
+  const declared = unit(entry.durationUnit);
+  const type = match ? unit(match[2]) : declared;
+  if (!type || (entry.durationUnit && declared !== type)) return null;
+  const normalized = points.find(point => point.measurementType === "duration")?.y;
+  if (match && normalized != null) return null;
+  const y = match ? Number(match[1]) : normalized;
+  return Number.isFinite(y) ? { measurementType: type, y } : null;
 }
 
 function monthIndex(date) {
@@ -58,8 +93,11 @@ function* objectiveVisits(sessions, clientId, behaviorId, phases, baselineWindow
       const phase = behaviorPhaseAt(phases, { ...entry, x: session.date });
       if (treatmentOnly ? phase !== "intervention" : (phase === "baseline") !== Boolean(baselineWindow)) continue;
       if ((baselineWindow || treatmentOnly) && (entry.invalid || entry.valid === false || entry.status === "invalid")) continue;
-      for (const { measurementType: type, y } of behaviorObservationValues(entry, session)) {
-        if (!["frequency", "percentage"].includes(type) || y == null || y < 0 || (type === "percentage" && y > 100)) continue;
+      const points = behaviorObservationValues(entry, session);
+      const duration = durationObservation(entry, points);
+      if (duration) points.push(duration);
+      for (const { measurementType: type, y } of points) {
+        if (!["frequency", "percentage", "seconds/session", "minutes/session"].includes(type) || y == null || y < 0 || (type === "percentage" && y > 100)) continue;
         if (!groups.has(type)) groups.set(type, new Map());
         const counters = groups.get(type);
         const key = entry.cumulative || entry.isCumulative ? null
@@ -71,13 +109,13 @@ function* objectiveVisits(sessions, clientId, behaviorId, phases, baselineWindow
       }
     }
     for (const [type, counters] of groups) {
-      if (type === "percentage" && counters.size !== 1) continue;
+      if (type !== "frequency" && counters.size !== 1) continue;
       yield { date: session.date, type, counters };
     }
   }
 }
 
-export function objectiveBaselineCandidate(sessions, clientId, behaviorId, config, today) {
+export function objectiveBaselineCandidate(sessions, clientId, behaviorId, config, today, measurement = "frequency") {
   const phases = behaviorPhaseRecords(config, today);
   const boundaries = new Map();
   let start = "";
@@ -89,18 +127,16 @@ export function objectiveBaselineCandidate(sessions, clientId, behaviorId, confi
     // retrospective decisions, treatment boundaries and explicit observations.
     if (phase === "baseline" && record.date > start) start = record.date;
   }
-  const totals = new Map();
+  const group = { total: 0, sessionCount: 0 };
   for (const { date, type, counters } of objectiveVisits(sessions, clientId, behaviorId, phases, { start, end: today })) {
-    const group = totals.get(type) || { total: 0, sessionCount: 0, start: date, end: date };
+    if (type !== measurement) continue;
     for (const counter of counters.values()) group.total += counter.y;
     group.sessionCount++;
-    if (date < group.start) group.start = date;
-    if (date > group.end) group.end = date;
-    totals.set(type, group);
+    if (!group.start || date < group.start) group.start = date;
+    if (!group.end || date > group.end) group.end = date;
   }
-  const group = totals.get("frequency") || totals.get("percentage");
-  if (!group || !Number.isFinite(group.total)) return null;
-  return { value: group.total / group.sessionCount, unit: totals.has("frequency") ? "instances/session" : "%",
+  if (!group.sessionCount || !Number.isFinite(group.total)) return null;
+  return { value: group.total / group.sessionCount, unit: objectiveUnits[measurement] || measurement,
     start: group.start, end: group.end, sessionCount: group.sessionCount, source: "graph" };
 }
 
@@ -129,10 +165,13 @@ function evaluate(row, plan, data, today, minimumSegments, anchor = "") {
   const type = objectiveMeasure(base?.unit);
   const target = historical ? row.target : objectiveTarget(base, row.reduction);
   const unknown = reason => ({ status: insufficient, reason, months: [] });
+  if (!historical && plan.measurementType && (type !== measurementKey(plan.measurementType, plan.measurementUnit || base?.unit))) {
+    return unknown("Baseline required for the selected measurement.");
+  }
   if (!type || !Number.isFinite(target) || !Number.isFinite(base.value) || base.value <= 0
     || (type === "percentage" && base.value > 100) || !validReportDate(base.start)
     || !validReportDate(base.end) || base.start > base.end) {
-    return unknown("Requires a positive documented baseline in instances/session or percent.");
+    return unknown("Requires a positive documented baseline in the selected unit.");
   }
   if ((!anchor && !validReportDate(row.introduced)) || !Number.isSafeInteger(row.months) || row.months < 1
     || (historical && !validReportDate(row.mastered))) return unknown("Check introduction date and objective dates.");

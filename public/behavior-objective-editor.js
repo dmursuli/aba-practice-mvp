@@ -1,3 +1,4 @@
+import { measurementKey, objectiveSelection } from "./behavior-objective-evaluation.js";
 import { validReportDate } from "./report-utils.js";
 import { formatObjectiveTarget, objectiveTemplate, objectiveTarget, objectiveWording } from "./behavior-objectives.js";
 
@@ -14,25 +15,47 @@ export function screeningMessage(result, requiredMonths) {
   return reasons.length ? "Pending — " + reasons.join(" · ") : result.status;
 }
 
-export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluate, candidate, canVerify, save }) {
+export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluate, candidateFor, canVerify, save }) {
   const plan = behavior.reductionObjectives || { version: 0, rows: [] };
   const base = plan.baseline || {};
-  let preview = Boolean(candidate && !plan.baseline);
+  const initial = objectiveSelection(plan);
+  let candidate;
+  let preview = false;
   const dialog = document.createElement("dialog");
   dialog.className = "objective-editor";
   dialog.setAttribute("aria-labelledby", "objective-title");
   dialog.innerHTML = `<form>
     <h2 id="objective-title">${escape(behavior.name)} objectives</h2>
+    <label>Objective measurement
+      <select name="measurementType" required ${canVerify ? "" : "disabled"}>
+        ${initial.type === "unsupported" ? '<option value="">Select a supported measurement</option>' : ""}
+        <option value="frequency">Frequency (instances/session)</option>
+        <option value="percentage">Percentage (%)</option>
+        <option value="duration">Duration (time/session)</option>
+      </select>
+    </label>
+    <label hidden>Duration unit
+      <select name="durationUnit" ${canVerify ? "" : "disabled"}>
+        <option value="">Select the documented time unit</option>
+        <option value="seconds/session">Seconds per session</option>
+        <option value="minutes/session">Minutes per session</option>
+      </select>
+    </label>
+    <p data-measure-warning role="status"></p>
+    <label hidden><input type="checkbox" name="confirmMeasurementRevision">
+      I confirm the new measure for unverified objectives and have reviewed the baseline and wording.
+      Revised criteria take effect on save. Mastered objectives retain their original measures.</label>
     <details data-settings ${!plan.baseline ? "open" : ""}><summary>Baseline and coverage</summary>
     ${plan.baseline ? `<p>Saved ${base.source === "graph" ? "graph baseline" : "clinician-entered baseline"} · ${base.value} ${escape(base.unit)} · ${base.start} to ${base.end}</p>` : ""}
-    ${candidate ? `<p>Calculated from ${candidate.sessionCount} baseline session${candidate.sessionCount === 1 ? "" : "s"} · ${candidate.value} ${escape(candidate.unit)} · ${candidate.start} to ${candidate.end}</p>
+    <div data-candidate hidden>
+      <p data-calculation></p>
       <button type="button" class="secondary-button" data-toggle-baseline></button>
-      <label><input type="checkbox" name="acceptBaseline"> I accept this calculated baseline${plan.baseline ? " in place of the saved baseline" : ""}.</label>`
-      : '<p class="muted">Baseline unavailable from graph observations.</p>'}
+      <label><input type="checkbox" name="acceptBaseline"> I accept this calculated baseline${plan.baseline ? " in place of the saved baseline" : ""}.</label>
+    </div>
     <p class="muted" data-baseline-mode></p>
     <div class="objective-baseline">
       <label>Baseline average<input name="average" type="number" min="0" step="any" value="${base.value ?? ""}"></label>
-      <label>Measurement unit<input name="unit" placeholder="instances/session" value="${escape(base.unit || "")}"></label>
+      <label>Measurement unit<input name="unit" readonly value="${escape(base.unit || "")}"></label>
       <label>Reference start<input name="start" type="date" value="${base.start || ""}"></label>
       <label>Reference end<input name="end" type="date" value="${base.end || ""}"></label>
     </div>
@@ -64,9 +87,17 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       <button type="button" class="secondary-button" data-cancel>Cancel</button></div>
   </form>`;
   const form = dialog.querySelector("form");
-  const { average, unit, start, end } = form.elements;
+  const { average, unit, start, end, measurementType, durationUnit, confirmMeasurementRevision } = form.elements;
+  if (!canVerify && !plan.version) {
+    form.querySelector("[type=submit]").disabled = true;
+    form.querySelector("[role=alert]").textContent = "A BCBA must select and save the objective measurement.";
+  }
+  measurementType.value = initial.type === "unsupported" ? "" : initial.type;
+  if (initial.type === "duration") durationUnit.value = initial.unit;
+  const revision = () => Boolean(plan.version && (measurementType.value !== initial.type
+    || (initial.type === "duration" && durationUnit.value !== initial.unit)));
   const table = form.querySelector("table");
-  const baseline = () => average.value || unit.value || start.value || end.value
+  const baseline = () => average.value || start.value || end.value
     ? { value: average.valueAsNumber, unit: unit.value.trim(), start: start.value, end: end.value } : null;
   const drafts = new Map();
 
@@ -83,13 +114,13 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
   function refresh() {
     const reference = baseline();
     const minimumSegments = Number(form.elements.minimumSegments.value);
-    const baselineChanged = ["value", "unit", "start", "end"].some(key => reference?.[key] !== base[key]);
+    const baselineChanged = revision() || ["value", "unit", "start", "end"].some(key => reference?.[key] !== base[key]);
     settings.querySelector("summary").textContent = "Baseline and coverage · "
       + (Number.isFinite(reference?.value) ? reference.value + " " + reference.unit : "Baseline unavailable")
       + " · " + minimumSegments + "/4 segments";
     const items = [...drafts.values()];
     const rows = items.map(draft => draft.preview(baselineChanged));
-    const results = evaluate({ ...plan, baseline: reference, minimumSegments, rows });
+    const results = evaluate({ ...plan, measurementType: measurementType.value, measurementUnit: unit.value, baseline: reference, minimumSegments, rows });
     let changed = baselineChanged || minimumSegments !== (plan.minimumSegments ?? 4);
     for (const draft of items) {
       const unsaved = draft.changed || baselineChanged || minimumSegments !== (plan.minimumSegments ?? 4);
@@ -157,7 +188,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       summary.replaceChildren();
       const heading = document.createElement("strong");
       heading.textContent = screeningMessage(result, months.valueAsNumber);
-      summary.append(heading, " · Required coverage " + result.minimumSegments + " of 4 segments per interval");
+      summary.append(heading, " · " + (locked ? row.baseline?.unit || "" : unit.value) + " · Required coverage " + result.minimumSegments + " of 4 segments per interval");
       if (draft.revision) summary.append(" · Criteria effective " + draft.revision);
       if (result.excludedPeriod) {
         summary.append(document.createElement("br"), "First period meeting numerical criteria only · "
@@ -221,7 +252,7 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       limit.textContent = formatted ? formatted + " " + (reference?.unit || "") : "—";
       button.textContent = label.value || "Objective";
       line.cells[1].textContent = reduction.value ? reduction.value + "%" : "—";
-      line.cells[2].textContent = formatted ? "≤ " + formatted : "—";
+      line.cells[2].textContent = formatted ? "≤ " + formatted + " " + (reference?.unit || "") : "—";
       let state = "Active";
       if (locked) state = "Mastered";
       else if (status.value !== "Active") state = status.value;
@@ -242,6 +273,13 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     }
     function regenerate() {
       if (locked || !generated) return;
+      // Returning to the saved measure must not revise legacy generated wording.
+      if (saved && row.generated && !revision() && reduction.valueAsNumber === row.reduction
+        && months.valueAsNumber === row.months && ["value", "unit", "start", "end"].every(k => baseline()?.[k] === base[k])) {
+        wordingEdited = false;
+        wording.value = displayedWording;
+        return;
+      }
       wordingEdited = true;
       wording.value = reduction.value && months.value ? objectiveWording(behavior.name, baseline(), read()) : "";
     }
@@ -278,32 +316,62 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
   }
 
   const fields = [average, unit, start, end];
-  let manual = fields.map(field => field.value);
+  const manual = new Map();
+  let selectedUnit;
+  const values = () => fields.map(field => field.value);
   function showBaseline() {
     const mode = form.querySelector("[data-baseline-mode]");
     mode.textContent = preview ? "Calculated baseline preview. Review the targets and accept before saving."
-      : "Enter a documented baseline or leave all four fields blank if unknown.";
-    if (!candidate) return;
+      : "Enter a documented baseline and dates or leave them blank if unknown.";
     const accept = form.elements.acceptBaseline;
     accept.checked = false;
     accept.required = preview;
     accept.parentElement.hidden = !preview;
     form.querySelector("[data-toggle-baseline]").textContent = preview
-      ? (plan.baseline ? "Keep saved baseline" : "Use manual entry") : "Review calculated baseline";
-    const values = preview ? [candidate.value, candidate.unit, candidate.start, candidate.end] : manual;
+      ? (plan.baseline && !revision() ? "Keep saved baseline" : "Use manual entry") : "Review calculated baseline";
+    const data = preview ? [candidate.value, candidate.unit, candidate.start, candidate.end]
+      : manual.get(selectedUnit) || ["", selectedUnit, "", ""];
     fields.forEach((field, index) => {
-      field.value = values[index];
-      field.readOnly = preview;
+      field.value = data[index];
+      field.readOnly = field === unit || preview;
     });
+    average.max = measurementType.value === "percentage" ? "100" : "";
     drafts.forEach(draft => draft.regenerate());
     if (drafts.size) refresh();
   }
-  if (candidate) form.querySelector("[data-toggle-baseline]").onclick = () => {
-    if (!preview) manual = fields.map(field => field.value);
+  function switchMeasurement() {
+    if (selectedUnit !== undefined && !preview) manual.set(selectedUnit, values());
+    const type = measurementType.value;
+    durationUnit.parentElement.hidden = type !== "duration";
+    durationUnit.required = type === "duration";
+    selectedUnit = type === "duration" ? durationUnit.value : type === initial.type ? initial.unit
+      : objectiveSelection({ measurementType: type }).unit;
+    const key = measurementKey(type, selectedUnit);
+    candidate = key && candidateFor(key);
+    const original = selectedUnit === initial.unit && plan.baseline;
+    preview = Boolean(candidate && !original && !manual.has(selectedUnit));
+    confirmMeasurementRevision.checked = false;
+    confirmMeasurementRevision.required = revision();
+    confirmMeasurementRevision.parentElement.hidden = !revision();
+    form.querySelector("[data-candidate]").hidden = !candidate;
+    form.querySelector("[data-calculation]").textContent = candidate
+      ? "Calculated from " + candidate.sessionCount + " baseline session" + (candidate.sessionCount === 1 ? "" : "s")
+        + " · " + candidate.value + " " + candidate.unit + " · " + candidate.start + " to " + candidate.end : "";
+    form.querySelector("[data-measure-warning]").textContent = !key
+      ? "Select a supported measurement and unit before saving."
+      : (candidate ? "" : "Baseline unavailable from graph observations. No eligible baseline for " + selectedUnit + ". ")
+        + (type === "duration" ? "Only durations with the selected time unit are eligible. Unitless values are excluded." : "");
+    if (drafts.size || revision()) settings.open = true;
+    showBaseline();
+  }
+  if (plan.baseline) manual.set(initial.unit, values());
+  measurementType.onchange = durationUnit.onchange = switchMeasurement;
+  form.querySelector("[data-toggle-baseline]").onclick = () => {
+    if (!preview) manual.set(selectedUnit, values());
     preview = !preview;
     showBaseline();
   };
-  showBaseline();
+  switchMeasurement();
   plan.rows.forEach(row => append(row, true));
   select([...drafts.keys()][plan.rows.findIndex(row => row.status === "Active")] || panels.firstElementChild);
   refresh();
@@ -332,7 +400,9 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     form.inert = true;
     dialog.oncancel = event => event.preventDefault();
     try {
-      await save({ version: plan.version, minimumSegments: Number(form.elements.minimumSegments.value),
+      await save({ version: plan.version, measurementType: measurementType.value, measurementUnit: unit.value,
+        confirmMeasurementRevision: revision() && confirmMeasurementRevision.checked,
+        minimumSegments: Number(form.elements.minimumSegments.value),
         baseline: preview ? candidate : baseline(), acceptBaseline: preview && form.elements.acceptBaseline.checked,
         timezoneOffset: new Date().getTimezoneOffset(), rows: Array.from(drafts.values(), draft => draft.read()) });
       dialog.close();

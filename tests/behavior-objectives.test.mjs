@@ -4,7 +4,7 @@ import { sanitizeBehaviors } from "../lib/behavior-objectives.mjs";
 import { objectiveTemplate, objectiveTarget, objectiveWording } from "../public/behavior-objectives.js";
 import { openObjectiveEditor, screeningMessage } from "../public/behavior-objective-editor.js";
 
-import { objectiveBaselineCandidate } from "../public/behavior-objective-evaluation.js";
+import { objectiveBaselineCandidate, objectiveSelection } from "../public/behavior-objective-evaluation.js";
 
 const behavior = { id: "b", name: "aggression", status: "active", objectives: ["Legacy goal"] };
 const baseline = { value: 10, unit: "instances/session", start: "2023-01-01", end: "2023-01-31" };
@@ -25,8 +25,8 @@ function visit(day, entry, extra = {}) {
   return { clientId: "c", id: String(day), date: "2023-01-" + String(day).padStart(2, "0"),
     behaviors: [{ behaviorId: "b", ...entry }], ...extra };
 }
-const candidate = (sessions, phaseMarkers = []) =>
-  objectiveBaselineCandidate(sessions, "c", "b", { phaseMarkers }, "2023-02-01");
+const candidate = (sessions, phaseMarkers = [], measure) =>
+  objectiveBaselineCandidate(sessions, "c", "b", { phaseMarkers }, "2023-02-01", measure);
 
 test("baseline uses the latest episode, explicit phases, valid visits and documented zeros", () => {
   const phases = [{ date:"2023-01-01", phaseType:"baseline" }, { date:"2023-01-02", phaseType:"treatment" },
@@ -49,7 +49,8 @@ test("unsupported and ambiguous observations do not supply a baseline or dilute 
     visit(4,{phase:"baseline",percentage:101})];
   assert.equal(candidate(sessions),null);
   sessions.push(visit(5,{phase:"baseline",percentage:60}));
-  assert.deepEqual(candidate(sessions),{value:60,unit:"%",start:"2023-01-05",end:"2023-01-05",sessionCount:1,source:"graph"});
+  assert.equal(candidate(sessions),null);
+  assert.deepEqual(candidate(sessions, [], "percentage"),{value:60,unit:"%",start:"2023-01-05",end:"2023-01-05",sessionCount:1,source:"graph"});
 });
 
 test("acceptance rejects stale observations and preserves frozen mastery and custom wording", () => {
@@ -138,4 +139,62 @@ test("screening messages distinguish incomplete intervals, coverage, performance
   assert.match(screeningMessage({...result,months:[{covered:false}]},1),/Insufficient coverage/);
   assert.match(screeningMessage({...result,earlier:[{date:result.start,reason:"Above target"}]},1),/Above target/);
   assert.match(screeningMessage({...result,suggested:"2024-01-31"},1),/Pending BCBA review/);
+});
+
+test("explicit measurement separates imported percentage, native frequency and documented time units", () => {
+  const sessions = [
+    visit(1,{phase:"baseline",frequency:12,historicalImportMeasurementType:"percentage"}),
+    visit(2,{phase:"baseline",frequency:0,percentage:8,duration:"10 seconds"}),
+    visit(3,{phase:"baseline",frequency:4,duration:"2 min"}),
+    visit(4,{phase:"baseline",duration:"300"}),
+    visit(5,{phase:"baseline",duration:0,durationUnit:"seconds"}),
+    visit(6,{phase:"baseline",duration:"12 min",durationUnit:"seconds"}),
+    visit(7,{phase:"baseline",duration:"5 seconds"},{noteStatus:"draft"})
+  ];
+  const original = structuredClone(sessions);
+  assert.equal(candidate(sessions).value,2);
+  assert.equal(candidate(sessions,[],"percentage").value,10);
+  assert.equal(candidate([sessions[0]]),null);
+  assert.equal(candidate(sessions,[],"seconds/session").value,5);
+  assert.equal(candidate(sessions,[],"minutes/session").value,2);
+  assert.equal(candidate(sessions,[],"duration"),null);
+  assert.deepEqual(sessions,original);
+});
+
+test("saved measures require a BCBA revision, validate the matching graph and preserve historical decisions", () => {
+  const previous = save(save(behavior,[row]),[verified,{ ...row, id:"next" }]);
+  const old = structuredClone(previous.reductionObjectives);
+  const sessions = [visit(1,{phase:"baseline",frequency:1,percentage:60})];
+  const edit = {version:old.version, measurementType:"percentage", measurementUnit:"%",
+    baseline:candidate(sessions,[],"percentage"),acceptBaseline:true, rows:old.rows};
+  const submit = (role="bcba") => sanitizeBehaviors([{...previous,objectiveEdit:edit}],[previous],{id:"u",role},
+    {client:{id:"c",profile:{}},sessions})[0].reductionObjectives;
+  assert.throws(()=>submit(),/confirm a measurement revision/);
+  edit.confirmMeasurementRevision = true;
+  assert.throws(()=>submit("admin"),/BCBA/);
+  const next = submit();
+  assert.equal(next.measurementType,"percentage");
+  assert.equal(next.baseline.value,60);
+  assert.deepEqual(next.rows[0],old.rows[0]);
+  assert.ok(next.rows[1].revisionEffective);
+  assert.deepEqual(previous.reductionObjectives,old);
+  edit.baseline = candidate(sessions);
+  assert.throws(()=>submit(),/baseline unit/);
+  edit.baseline = {...edit.baseline, unit:"%"};
+  assert.throws(()=>submit(),/Baseline data changed/);
+  assert.equal(objectiveSelection({baseline:{unit:"%"}}).type,"percentage");
+  assert.equal(objectiveSelection({}).type,"frequency");
+  edit.baseline = null;
+  assert.equal(objectiveSelection(submit()).type,"percentage");
+});
+
+test("new objectives need BCBA authorization and duration units survive saving without a baseline", () => {
+  const objectiveEdit = {version:0,measurementType:"duration",measurementUnit:"minutes/session",rows:[row]};
+  const submit = role => sanitizeBehaviors([{...behavior,objectiveEdit}],[behavior],{role})[0].reductionObjectives;
+  assert.throws(()=>submit("admin"),/BCBA/);
+  const saved = submit("bcba");
+  assert.deepEqual(objectiveSelection(saved),{type:"duration",unit:"minutes/session"});
+  assert.equal(saved.baseline,null);
+  objectiveEdit.measurementUnit = "instances/session";
+  assert.throws(()=>submit("bcba"),/baseline unit/);
 });

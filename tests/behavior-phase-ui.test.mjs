@@ -166,7 +166,23 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   await dialog.getByText(/Calculated from 2 baseline sessions/).waitFor();
   assert.deepEqual(await dialog.locator(".objective-baseline input").evaluateAll(fields=>fields.map(f=>f.value)),
     ["1","instances/session",date(3),date(2)]);
+  const measurement = dialog.locator("[name=measurementType]");
+  assert.equal(await measurement.inputValue(),"frequency");
   await dialog.locator("[data-template]").click();
+  await measurement.selectOption("percentage");
+  assert.equal(await dialog.locator("[name=average]").inputValue(),"");
+  assert.equal(await dialog.locator("[name=unit]").inputValue(),"%");
+  assert.equal(await dialog.locator("[data-limit]").first().innerText(),"—");
+  await dialog.getByText(/No eligible baseline for %/).waitFor();
+  await dialog.locator("[name=average]").fill("60");
+  assert.equal(await dialog.locator("[data-limit]").first().innerText(),"48.00 %");
+  await measurement.selectOption("duration");
+  await dialog.locator("[name=durationUnit]").selectOption("seconds/session");
+  assert.equal(await dialog.locator("[name=unit]").inputValue(),"seconds/session");
+  await measurement.selectOption("percentage");
+  assert.equal(await dialog.locator("[name=average]").inputValue(),"60");
+  await measurement.selectOption("frequency");
+  assert.equal(await dialog.locator("[name=average]").inputValue(),"1");
   assert.deepEqual(await dialog.locator("[data-start-date]").allTextContents(),
     [date(1)+" · Proposed", ...Array(5).fill("Pending")]);
   assert.deepEqual(await dialog.locator("[data-limit]").allTextContents(),
@@ -207,6 +223,20 @@ test("behavior decisions persist from Plan, graphs show the decision and drafts 
   assert.equal(await dialog.locator("[name=average]").inputValue(),"1");
   await dialog.locator("[data-toggle-baseline]").click();
   assert.equal(await dialog.locator("[name=average]").inputValue(),"12");
+
+  assert.equal(withObjectives.clients[0].behaviors[0].reductionObjectives.measurementType,"frequency");
+  await measurement.selectOption("percentage");
+  await submit.click();
+  assert.equal(await dialog.locator("[name=confirmMeasurementRevision]:invalid").count(),1);
+  await dialog.locator("[name=confirmMeasurementRevision]").check();
+  await submit.click();
+  await dialog.waitFor({state:"hidden"});
+  await objectives.click();
+  assert.equal(await measurement.inputValue(),"percentage");
+  assert.equal(await dialog.locator("[name=unit]").inputValue(),"%");
+  assert.equal(await dialog.locator("[name=average]").inputValue(),"");
+  assert.deepEqual((await db()).sessions,sessions);
+  await dialog.locator("[data-cancel]").click();
 
   await t.test("confirming mastery reveals the next proposed period without backdating introduction", async () => {
     await page.goto(url+"/?view=plan&client=history");

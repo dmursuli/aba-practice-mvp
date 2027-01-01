@@ -11677,9 +11677,9 @@ async function handlePlanClick(event) {
     if (currentClient()?.id !== clientId || currentView() !== "plan") return;
     const config = graphPhaseConfig(graphTrendKey("behavior", id));
     const sessions = loaded && !state.sessionsLoadedHasMore ? currentSessions() : null;
-    const candidate = sessions && objectiveBaselineCandidate(sessions, clientId, id, config, today);
+    const candidateFor = measure => sessions && objectiveBaselineCandidate(sessions, clientId, id, config, today, measure);
     return openObjectiveEditor(behavior, {
-      escapeHtml, cryptoId, today, candidate, canVerify: state.currentUser.role === "bcba",
+      escapeHtml, cryptoId, today, candidateFor, canVerify: state.currentUser.role === "bcba",
       evaluate(plan) {
         const history = currentClient()?.id === clientId && hasFullClientSessions(clientId) && !state.sessionsLoadedHasMore
           ? currentSessions() : null;
