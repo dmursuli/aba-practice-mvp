@@ -491,6 +491,13 @@ export async function createSession(session) {
   return parseResponse(response);
 }
 
+export async function historicalMeasurementCorrection(clientId, behaviorId, approval) {
+  const path = "/api/clients/" + encodeURIComponent(clientId) + "/behaviors/" + encodeURIComponent(behaviorId) + "/measurement-correction";
+  return parseResponse(await fetch(path, approval ? {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(approval)
+  } : { cache: "no-store" }));
+}
+
 export async function importHistoricalData(payload) {
   const response = await fetch("/api/historical-imports", {
     method: "POST",

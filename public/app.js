@@ -1,3 +1,4 @@
+import { historicalMeasurementCorrection } from "./api.js";
 import { behaviorObjectiveReport, renderBehaviorObjectives } from "./report-behavior-objectives.js";
 import { objectiveSchedule, objectiveBaselineCandidate, treatmentStart } from "./behavior-objective-evaluation.js";
 import { openObjectiveEditor } from "./behavior-objective-editor.js";
@@ -11676,9 +11677,23 @@ async function handlePlanClick(event) {
     objectives.disabled = false;
     if (currentClient()?.id !== clientId || currentView() !== "plan") return;
     const config = () => graphPhaseConfig(graphTrendKey("behavior", id));
-    const sessions = loaded && !state.sessionsLoadedHasMore ? currentSessions() : null;
-    const candidateFor = measure => sessions && objectiveBaselineCandidate(sessions, clientId, id, config(), today, measure);
+    const history = () => currentClient()?.id === clientId && hasFullClientSessions(clientId) && !state.sessionsLoadedHasMore
+      ? currentSessions() : null;
+    const sessions = loaded && history();
+    const candidateFor = measure => {
+      const records = history();
+      return records && objectiveBaselineCandidate(records, clientId, id, config(), today, measure);
+    };
     return openObjectiveEditor(behavior, {
+      hasImports: () => history()?.some(session => session.behaviors?.some(entry => entry.behaviorId === id
+        && entry.historicalImportBatchId && entry.historicalImportMeasurementType === "percentage")),
+      async correctImports(approval) {
+        if (currentClient()?.id !== clientId || currentView() !== "plan") throw new Error("Reopen the original plan.");
+        const result = await historicalMeasurementCorrection(clientId, id, approval);
+        if (!approval) return result;
+        const refreshed = currentClient()?.id === clientId && await ensureClientSessionsLoaded(clientId, { force: true });
+        return { ...result, refreshed: Boolean(refreshed && history()) };
+      },
       escapeHtml, cryptoId, today, candidateFor, canVerify: state.currentUser.role === "bcba",
       treatmentDate: () => treatmentStart(config(), today),
       renderPhases: sessions && (mount => renderBehaviorPhaseEditor(mount, id)),
@@ -11687,9 +11702,7 @@ async function handlePlanClick(event) {
         return handleBehaviorPhaseControl(button, mount);
       },
       evaluate(plan) {
-        const history = currentClient()?.id === clientId && hasFullClientSessions(clientId) && !state.sessionsLoadedHasMore
-          ? currentSessions() : null;
-        return objectiveSchedule({ ...behavior, reductionObjectives: plan }, history, { id: clientId },
+        return objectiveSchedule({ ...behavior, reductionObjectives: plan }, history(), { id: clientId },
           graphPhaseConfig(graphTrendKey("behavior", id)), dateInputValue()).evaluations;
       },
       async save(edit) {

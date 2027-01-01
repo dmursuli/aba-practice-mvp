@@ -53,6 +53,7 @@ import {
 } from "./public/session-utils.js";
 import {
   normalizeHistoricalImportDataType,
+  normalizeHistoricalMeasurementType,
   resolveSkillReference,
   validateHistoricalImportRows
 } from "./public/historical-import-utils.js";
@@ -234,6 +235,10 @@ async function writeDb(db, deletedClientId = "") {
       } };
     }
     const auditIds = new Set((db.auditLog || []).map(entry => entry.id));
+    // A whole-document save started before a correction must not restore stale classifications.
+    if ((current.auditLog || []).some(entry => entry.action === measurementCorrectionAction && !auditIds.has(entry.id))) {
+      throw Object.assign(new Error("Historical measurements changed. Reload before saving."), { status: 409 });
+    }
     const concurrent = (current.auditLog || []).filter(entry => (entry.action === "parent-training-phase-changed" || behaviorPhaseAudit(entry.action)
         || entry.action?.startsWith("authorization-") || entry.details?.authorizationRevision || entry.action?.startsWith("soap-note-") || refresh.has(entry.clientId))
       && entry.clientId !== deletedClientId && !auditIds.has(entry.id));
@@ -671,6 +676,51 @@ function updateHistoricalImportEntry(existing, row, metadata) {
     historicalImportRowId: metadata.rowId,
     historicalImportBatchId: metadata.batchId
   });
+}
+
+const measurementCorrectionAction = "historical-measurement-corrected";
+
+function measurementReviews(db, clientId, behaviorId) {
+  const groups = new Map();
+  for (const batch of db.historicalImportBatches || []) {
+    if (batch.clientId !== clientId || batch.dataType !== "behavior" || batch.selectedReferenceId !== behaviorId
+        || batch.status !== "committed" || batch.measurementType !== "percentage" || !batch.id) continue;
+    groups.set(batch.id, groups.has(batch.id) ? null : { batch, records: [] });
+  }
+  const seen = new Set(), duplicates = new Set();
+  for (const session of db.sessions || []) {
+    if (session.clientId !== clientId) continue;
+    for (const entry of session.behaviors || []) {
+      const rowId = entry.historicalImportRowId;
+      if (!rowId || typeof rowId !== "string") continue;
+      if (seen.has(rowId)) duplicates.add(rowId);
+      seen.add(rowId);
+      const group = groups.get(entry.historicalImportBatchId);
+      if (!group || entry.behaviorId !== behaviorId || entry.historicalImportMeasurementType !== "percentage"
+          || session.source !== "historical_import" || session.historicalImport?.batchId !== group.batch.id
+          || !session.id || !validReportDate(session.date) || !Number.isSafeInteger(entry.frequency) || entry.frequency < 0
+          || (group.batch.createdSessionIds && !group.batch.createdSessionIds.includes(session.id))) continue;
+      // The importer's frequency column alone is not evidence of a count.
+      if (["measurementType", "dataCollectionType", "percentage", "count", "occurrences", "value", "duration", "rate", "intensity"]
+        .some(key => entry[key] != null && entry[key] !== "")) continue;
+      const header = entry.historicalImportMeasurementHeader;
+      if (header && normalizeHistoricalMeasurementType(header, "behavior") !== "frequency") continue;
+      group.records.push({ sessionId: session.id, date: session.date, entry });
+    }
+  }
+  const reviews = [];
+  for (const group of groups.values()) {
+    if (!group) continue;
+    const { batch } = group;
+    const records = group.records.filter(r => !duplicates.has(r.entry.historicalImportRowId))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.entry.historicalImportRowId.localeCompare(b.entry.historicalImportRowId));
+    if (!records.length) continue;
+    const revision = crypto.createHash("sha256").update(JSON.stringify([batch.id, batch.importedAt, records])).digest("hex");
+    reviews.push({ records, review: { batchId: batch.id, importedAt: batch.importedAt, revision,
+      rows: records.map(({ date, entry }) => ({ date, rowId: entry.historicalImportRowId, value: entry.frequency,
+        header: entry.historicalImportMeasurementHeader || "" })) } });
+  }
+  return reviews;
 }
 
 function createHistoricalImportSession({ client, actor, row, batchId, importedAt }) {
@@ -2643,8 +2693,8 @@ export function createAppServer() {
           return;
         }
       }
-      if (behaviorPhaseAudit(String(payload.action))) {
-        sendJson(res, 400, { errors: ["Phase audit entries require a saved clinical decision."] });
+      if (String(payload.action) === measurementCorrectionAction || behaviorPhaseAudit(String(payload.action))) {
+        sendJson(res, 400, { errors: ["Clinical audit entries require a saved clinical decision."] });
         return;
       }
       if (payload.action === "funder-report-generated") {
@@ -3449,6 +3499,49 @@ export function createAppServer() {
       await writeDb(db);
       sendJson(res, 201, session);
       return;
+    }
+
+    const correction = url.pathname.match(/^\/api\/clients\/([^/]+)\/behaviors\/([^/]+)\/measurement-correction$/);
+    if (correction && ["GET", "POST"].includes(req.method)) {
+      const db = await readDbWithUsers();
+      const roles = ["admin", "bcba"];
+      if (!requireRole(req, res, db, roles)) return;
+      const clientId = decodeURIComponent(correction[1]), behaviorId = decodeURIComponent(correction[2]);
+      const allowed = (state, actor) => {
+        const client = state.clients.find(item => item.id === clientId);
+        return roles.includes(actor?.role) && canAccessClient(actor, client, state)
+          && client.behaviors?.some(item => item.id === behaviorId);
+      };
+      if (!allowed(db, currentUser(req, db))) return sendJson(res, 403, { errors: ["Behavior unavailable."] });
+      if (req.method === "GET") {
+        res.setHeader("Cache-Control", "no-store");
+        return sendJson(res, 200, { batches: measurementReviews(db, clientId, behaviorId).map(item => item.review) });
+      }
+      const { batchId, revision, rowIds, confirmed } = await readBody(req);
+      if (confirmed !== true || !Array.isArray(rowIds) || !rowIds.length || new Set(rowIds).size !== rowIds.length) {
+        return sendJson(res, 400, { errors: ["Select and confirm the observations recorded as frequency counts."] });
+      }
+      try {
+        await mutateSchedulingDb(current => {
+          const actor = currentUser(req, current);
+          if (!allowed(current, actor)) throw Object.assign(new Error("Access denied."), { status: 403 });
+          const match = measurementReviews(current, clientId, behaviorId).find(item => item.review.batchId === batchId);
+          const selected = new Set(rowIds);
+          const records = match?.records.filter(r => selected.has(r.entry.historicalImportRowId));
+          if (!match || match.review.revision !== revision || records.length !== selected.size) {
+            throw Object.assign(new Error("Selection unavailable or changed. Reopen the batch review."), { status: 409 });
+          }
+          for (const { entry } of records) entry.historicalImportMeasurementType = "frequency";
+          logAudit(current, req, actor, measurementCorrectionAction, { clientId, details: {
+            behaviorId, batchId, revision, from: "percentage", to: "frequency", rowIds
+          } });
+          return current;
+        });
+      } catch (error) {
+        if (![403, 409].includes(error.status)) throw error;
+        return sendJson(res, error.status, { errors: [error.message] });
+      }
+      return sendJson(res, 200, { corrected: rowIds.length });
     }
 
     if (req.method === "GET" && url.pathname === "/api/historical-imports") {
@@ -6268,7 +6361,7 @@ function behaviorPhaseAudit(action) {
 
 // Retain the decision chain beyond the rolling general audit window.
 function retainAuditHistory(entries) {
-  return entries.length <= 5000 ? entries : entries.filter((entry, index) => index < 5000 || behaviorPhaseAudit(entry.action));
+  return entries.length <= 5000 ? entries : entries.filter((entry, index) => index < 5000 || behaviorPhaseAudit(entry.action) || entry.action === measurementCorrectionAction);
 }
 
 function logAudit(db, req, user, action, options = {}) {

@@ -15,7 +15,7 @@ export function screeningMessage(result, requiredMonths) {
   return reasons.length ? "Pending — " + reasons.join(" · ") : result.status;
 }
 
-export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluate, candidateFor, canVerify, treatmentDate, renderPhases, handlePhase, save }) {
+export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, today, evaluate, candidateFor, hasImports, correctImports, canVerify, treatmentDate, renderPhases, handlePhase, save }) {
   const plan = behavior.reductionObjectives || { version: 0, rows: [] };
   const base = plan.baseline || {};
   const initial = objectiveSelection(plan);
@@ -42,6 +42,11 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
       </select>
     </label>
     <p data-measure-warning role="status"></p>
+    <div data-correction hidden>
+      <button type="button" class="secondary-button" data-review-imports aria-expanded="false">Correct historical measurement classification</button>
+      <div data-import-review></div>
+    </div>
+    <p data-correction-status role="status"></p>
     <label hidden><input type="checkbox" name="confirmMeasurementRevision">
       I confirm the new measure for unverified objectives and have reviewed the baseline and wording.
       Revised criteria take effect on save. Mastered objectives retain their original measures.</label>
@@ -347,12 +352,52 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
     drafts.forEach(draft => draft.regenerate());
     refresh();
   }
+  const correction = form.querySelector("[data-correction]");
+  const review = form.querySelector("[data-import-review]");
+  const toggle = form.querySelector("[data-review-imports]");
+  const message = form.querySelector("[data-correction-status]");
+  function closeReview() {
+    review.replaceChildren();
+    toggle.setAttribute("aria-expanded", "false");
+    message.textContent = "";
+  }
+  async function runCorrection(approval) {
+    if (form.inert) return;
+    form.inert = true;
+    dialog.oncancel = event => event.preventDefault();
+    message.textContent = approval ? "Saving correction…" : "Loading historical imports…";
+    try {
+      const result = await correctImports(approval);
+      closeReview();
+      if (!approval) {
+        if (!result.batches.length) {
+          message.textContent = "No unambiguous percentage imports are available for correction.";
+          return;
+        }
+        toggle.setAttribute("aria-expanded", "true");
+        renderImportReview(review, result.batches, escape, runCorrection);
+      } else {
+        panels.querySelectorAll("input:checked").forEach(input => input.checked = false);
+        switchMeasurement(true);
+        message.textContent = result.corrected + " observations corrected to Frequency. "
+          + (result.refreshed ? "Baseline review updated." : "Reload the plan before reviewing the baseline.");
+      }
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      form.inert = false;
+      dialog.oncancel = null;
+    }
+  }
+  toggle.onclick = () => review.childElementCount ? closeReview() : runCorrection();
   function switchMeasurement(phaseChanged = false) {
     if (selectedUnit !== undefined && !preview) {
       if (average.value || start.value || end.value) manual.set(selectedUnit, values());
       else manual.delete(selectedUnit);
     }
     const type = measurementType.value;
+    closeReview();
+    correction.hidden = type !== "frequency" || !hasImports?.();
     durationUnit.parentElement.hidden = type !== "duration";
     durationUnit.required = type === "duration";
     selectedUnit = type === "duration" ? durationUnit.value : type === initial.type ? initial.unit
@@ -450,4 +495,50 @@ export function openObjectiveEditor(behavior, { escapeHtml: escape, cryptoId, to
   dialog.onclose = () => dialog.remove();
   document.body.append(dialog);
   dialog.showModal();
+}
+
+function renderImportReview(mount, batches, escape, submit) {
+  mount.innerHTML = `<fieldset>
+    <legend>Review historical imports · Percentage → Frequency (instances/session)</legend>
+    <label>Import batch<select data-batch>${batches.map((batch, i) =>
+      `<option value="${i}">${escape(batch.importedAt || "")} · ${escape(batch.batchId)} · ${batch.rows.length} eligible observations</option>`
+    ).join("")}</select></label>
+    <label><input type="checkbox" data-all> Select all eligible observations in this batch</label>
+    <div data-rows style="max-height:12rem;overflow:auto"></div>
+    <p>Only selected classifications change. This saves immediately, separately from objectives.</p>
+    <label><input type="checkbox" data-confirm> I confirm the selected observations were recorded as frequency counts.</label>
+    <button type="button" class="primary-button" disabled data-apply></button>
+  </fieldset>`;
+  const batch = mount.querySelector("[data-batch]");
+  const list = mount.querySelector("[data-rows]");
+  const all = mount.querySelector("[data-all]");
+  const confirm = mount.querySelector("[data-confirm]");
+  const apply = mount.querySelector("[data-apply]");
+  const selected = () => Array.from(list.querySelectorAll("input:checked"), input => input.value);
+  function update() {
+    const count = selected().length;
+    all.checked = count === batches[batch.value].rows.length;
+    all.indeterminate = count > 0 && !all.checked;
+    confirm.checked = false;
+    confirm.disabled = !count;
+    apply.disabled = true;
+    apply.textContent = "Correct " + count + " selected observations";
+  }
+  batch.onchange = () => {
+    list.innerHTML = batches[batch.value].rows.map(row =>
+      `<label><input type="checkbox" value="${escape(row.rowId)}"> ${escape(row.date)} · Value ${row.value} · CSV header ${escape(row.header || "unavailable")} · ${escape(row.rowId)}</label>`
+    ).join("");
+    update();
+  };
+  all.onchange = () => {
+    list.querySelectorAll("input").forEach(input => input.checked = all.checked);
+    update();
+  };
+  list.onchange = update;
+  confirm.onchange = () => apply.disabled = !confirm.checked;
+  apply.onclick = () => {
+    const { batchId, revision } = batches[batch.value];
+    if (confirm.checked) submit({ batchId, revision, rowIds: selected(), confirmed: true });
+  };
+  batch.onchange();
 }
